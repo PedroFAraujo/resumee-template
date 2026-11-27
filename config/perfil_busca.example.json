@@ -1,0 +1,155 @@
+{
+  "candidato": {
+    "nome": "Maria Oliveira",
+    "cidade": "São Paulo – SP",
+    "telefones": ["(11) 99999-0000"],
+    "email": "candidato@exemplo.com",
+    "linkedin": "https://www.linkedin.com/in/seu-perfil/"
+  },
+  "linkedin_auth": {
+    "auto_login": true,
+    "usar_env": true,
+    "email": "",
+    "senha": "",
+    "observacao": "Recomendado: defina LINKEDIN_EMAIL e LINKEDIN_PASSWORD no arquivo .env (ignorado pelo Git). Opcionalmente, preencha email/senha aqui como fallback local. Pausar imediatamente se exigir 2FA/código ou CAPTCHA."
+  },
+  "metricas_reais_confirmadas": {
+    "empresa_atual": "Liderança de 12 entregas trimestrais com redução de 25% no tempo de ciclo",
+    "empresa_anterior": "Automação de 18 fluxos operacionais com economia média de 40 horas/mês",
+    "atendimento_sla": "Média de 150 demandas/mês resolvidas com 96% de aderência ao SLA"
+  },
+  "filtros_linkedin": {
+    "localidades": [
+      {
+        "nome": "São Paulo, SP (Presencial / Híbrido / Remoto)",
+        "location": "São Paulo, São Paulo, Brasil",
+        "modelos": ["Presencial", "Híbrido", "Remoto"]
+      },
+      {
+        "nome": "Brasil (100% Remoto)",
+        "location": "Brasil",
+        "modelos": ["Remoto"]
+      }
+    ],
+    "nivel": "Pleno",
+    "max_abas_paralelas": 3,
+    "limite_diario_easy_apply": null,
+    "politica_limite": "Sem limite fixo: aplicar em todas as vagas Easy Apply compatíveis (>= 70%) e registrar todas as vagas compatíveis (Easy Apply e Externas) na planilha, pausando apenas se houver pergunta desconhecida, login expirado, 2FA/CAPTCHA ou aviso de limite do LinkedIn.",
+    "compatibilidade_minima_easy_apply": 70,
+    "janela_diaria_horas": 24,
+    "janela_primeira_busca_dias": 7,
+    "restricao_setor": "Nenhuma — buscar e candidatar em qualquer empresa, setor ou nicho com aderência real ao perfil (>= 70%).",
+    "cargos_excluidos": [
+      "Estágio",
+      "Jovem Aprendiz",
+      "Diretor"
+    ],
+    "cargos_excluidos_condicionais": [
+      {
+        "termo": "Coordenação",
+        "excluir_niveis": ["Sênior", "Senior", "Sr"],
+        "permitir_niveis": ["Júnior", "Junior", "Jr", "Pleno"]
+      }
+    ],
+    "areas_excluidas_observacao": "Regra por similaridade (não apenas correspondência exata): ignorar vagas cujo cargo ou escopo seja equivalente às áreas ou níveis listados em cargos_excluidos e cargos_excluidos_condicionais.",
+    "tipos_contrato_excluidos": ["PJ", "Pessoa Jurídica"],
+    "regra_contrato": "NÃO enviar currículos se a contratação corresponder a um tipo em tipos_contrato_excluidos (ex.: PJ). Deixe [] se aceitar qualquer regime.",
+    "excluir_finais_de_semana": true,
+    "regra_jornada": "NÃO se candidatar nem registrar vagas que exijam trabalho aos sábados, domingos, finais de semana ou escala 6x1 (quando excluir_finais_de_semana = true)."
+  },
+  "respostas_padrao": {
+    "disponibilidade_inicio_imediato": true,
+    "disponivel_finais_de_semana": false,
+    "cidades_nao_disponiveis_presencial_hibrido": [],
+    "deixar_pendente_manual": [
+      "pretensao_salarial",
+      "disponibilidade_viagem"
+    ],
+    "palavras_pausar_manual": [
+      "viag",
+      "salar",
+      "pretens",
+      "remunerac",
+      "planta"
+    ],
+    "observacao": "Responder SIM para início imediato quando disponibilidade_inicio_imediato=true. Se cidades_nao_disponiveis_presencial_hibrido tiver cidades listadas (ex.: ['Cidade A', 'Cidade B']), evitar vagas presenciais/híbridas nessas localidades. Se perguntar pretensão salarial, viagem ou outra pergunta não confirmada, NÃO inventar e deixar como 'Pendente - Ação Manual'."
+  },
+  "regras_envio": {
+    "formato_obrigatorio": "pdf",
+    "formatos_proibidos": ["md", "docx"],
+    "observacao": "Ao se candidatar, enviar SEMPRE e EXCLUSIVAMENTE arquivo .pdf personalizado; nunca enviar .md ou .docx."
+  },
+  "notificacao_email": {
+    "habilitado": true,
+    "remetente": "remetente@gmail.com",
+    "destinatario": "candidato@exemplo.com",
+    "saudacao_nome": "",
+    "assunto_padrao": "Planilha Vagas #{date}",
+    "anexo": null,
+    "observacao": "Não anexar arquivo .xlsx; enviar apenas o resumo e o link da planilha online do Google Sheets.",
+    "quando_enviar": "Ao finalizar todas as buscas, candidaturas Easy Apply e atualizações da planilha."
+  },
+  "google_sheets": {
+    "habilitado": true,
+    "conta_google": "",
+    "titulo_planilha": "Vagas LinkedIn - Maria Oliveira",
+    "spreadsheet_id": "",
+    "spreadsheet_url": "",
+    "compartilhado_com": "candidato@exemplo.com"
+  },
+  "github": {
+    "habilitado": true,
+    "usuario": "SEU_USUARIO_GITHUB",
+    "repo": "SEU_USUARIO_GITHUB/meus-curriculos",
+    "release_tag": "curriculos",
+    "descricao_repo": "Currículos personalizados em PDF"
+  },
+  "frentes": [
+    {
+      "nome": "Operações e Processos",
+      "cv_pdf": "curriculos/CV_Maria_Operacoes_Processos.pdf",
+      "cv_docx": "curriculos/CV_Maria_Operacoes_Processos.docx",
+      "buscas_booleanas": [
+        "\"Analista de Operações\" OR \"Analista de Processos\" OR \"Analista Administrativo\" OR \"Backoffice\""
+      ],
+      "termos_busca": [
+        "Analista de Operações Pleno",
+        "Analista de Processos Pleno",
+        "Analista Administrativo Pleno"
+      ]
+    },
+    {
+      "nome": "Análise e Dados",
+      "cv_pdf": "curriculos/CV_Maria_Analise_Dados.pdf",
+      "cv_docx": "curriculos/CV_Maria_Analise_Dados.docx",
+      "buscas_booleanas": [
+        "\"Analista de Dados\" OR \"Analista de BI\" OR \"Business Intelligence\" OR \"KPI\" OR \"Power BI\""
+      ],
+      "termos_busca": [
+        "Analista de Dados Pleno",
+        "Analista de BI Pleno",
+        "Analista de Indicadores"
+      ]
+    },
+    {
+      "nome": "Gestão de Projetos",
+      "cv_pdf": "curriculos/CV_Maria_Gestao_Projetos.pdf",
+      "cv_docx": "curriculos/CV_Maria_Gestao_Projetos.docx",
+      "buscas_booleanas": [
+        "\"Analista de Projetos\" OR \"PMO\" OR \"Scrum\" OR \"Implantação\""
+      ],
+      "termos_busca": [
+        "Analista de Projetos Pleno",
+        "PMO Pleno",
+        "Analista de Implantação"
+      ]
+    }
+  ],
+  "arquivos": {
+    "planilha_xlsx": "planilhas/vagas_linkedin.xlsx",
+    "planilha_csv": "planilhas/vagas_linkedin.csv",
+    "historico_json": "planilhas/historico_vagas.json",
+    "personalizados_dir": "curriculos/personalizados",
+    "script_personalizacao": "scripts/tailor_cvs.py"
+  }
+}

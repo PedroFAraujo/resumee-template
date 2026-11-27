@@ -1,0 +1,286 @@
+# Resumee Template — Automação Inteligente de Vagas no LinkedIn
+
+Template completo, modular e **100% configurável** para buscar vagas no LinkedIn, filtrar oportunidades com precisão, gerar currículos **ATS de 1 página em PDF** adaptados por vaga, realizar candidaturas **Easy Apply**, manter uma planilha bidirecional no **Google Sheets** com aprendizado contínuo de rejeições, hospedar PDFs no **GitHub Releases** e enviar resumos diários por **Gmail**.
+
+> **Zero dados pessoais no código-fonte:** todo o comportamento específico do candidato (área, frentes de atuação, currículos, filtros, cidades, e-mails, conta GitHub e credenciais) vive em arquivos de configuração ignorados pelo Git (`.env`, `config/perfil_busca.json`, `config/curriculo_base.json`).
+
+---
+
+## Arquitetura do Ecossistema
+
+```mermaid
+flowchart LR
+    A["Google Sheets (Apps Script)"] -->|"1. pull + motivos de rejeição"| B["gsheets_sync.py"]
+    B --> C["config/rejeicoes_feedback.json"]
+    D["config/perfil_busca.json + .env"] --> E["prepare_collector.py"]
+    E -->|"2. Coleta paralela (3 abas)"| F["Playwright Chrome (LinkedIn)"]
+    F -->|"3. Triagem + compatibilidade"| G["tracker.py (historico_vagas.json / XLSX / CSV)"]
+    H["config/curriculo_base.json"] --> I["tailor_cvs.py"]
+    G --> I
+    I -->|"4. PDF 1 página ATS por vaga"| J["curriculos/personalizados/*.pdf"]
+    J -->|"5. Upload exclusivo PDF"| K["Easy Apply (easy_apply_open/finish)"]
+    J -->|"6. Upload incremental"| L["GitHub Releases"]
+    L -->|"Links diretos de download"| B
+    G -->|"7. push 4 abas + checkboxes"| B
+    B -->|"8. Link da planilha + resumo"| M["send_report.py (Gmail)"]
+```
+
+---
+
+## Principais Funcionalidades
+
+- **Coleta paralela ultrarrápida no LinkedIn (`prepare_collector.py`):**
+  - Abre até 3 abas simultâneas no mesmo navegador Chrome via Playwright MCP.
+  - Calcula janela dinâmica de busca (`>= 36h`, expandindo até 7 dias automaticamente se houver dias sem execução).
+  - Deduplica vagas já vistas usando `planilhas/historico_vagas.json`.
+  - Pré-filtra cargos excluídos, exclusões condicionais por nível (ex.: aceitar Júnior, excluir Sênior), contratação PJ/temporária (configurável), escala 6x1 / finais de semana e cidades indisponíveis para presencial/híbrido.
+  - Suporta lote extra (`pendingOverflow`) para dias com grande volume sem estourar timeout.
+- **Currículos Mestres e Personalizados em PDF ATS (`generate_cvs.py` e `tailor_cvs.py`):**
+  - Gera currículos mestres em `.md`, `.docx` e `.pdf` (1 página A4) para cada frente de atuação.
+  - Gera um PDF **1 página ATS** adaptado para cada vaga aprovada, ajustando subtítulo, resumo profissional, competências e ordem de bullets conforme tags detectadas na descrição da vaga.
+  - Valida automaticamente via `pypdf` se o PDF tem exatamente 1 página e preserva métricas e termos obrigatórios.
+- **Easy Apply Seguro (`easy_apply_open.js` e `run_easy_apply_finish.js`):**
+  - Envia **exclusivamente `.pdf`** personalizado.
+  - Preenche apenas perguntas seguras configuradas em `respostas_padrao` (ex.: início imediato) e **nunca inventa** salário, disponibilidade para viagens ou perguntas desconhecidas — pausando e marcando como `Pendente - Ação Manual`.
+- **Planilha Local + Google Sheets Bidirecional (`tracker.py`, `gsheets_sync.py`, `sheets_auto_move.gs`):**
+  - Mantém `vagas_linkedin.xlsx`, `vagas_linkedin.csv` (UTF-8 BOM) e 4 abas no Google Sheets:
+    1. `Pendentes e Novas`
+    2. `Histórico (Aplicadas)`
+    3. `Histórico (Rejeitadas)`
+    4. `Legenda`
+  - **Apps Script (`sheets_auto_move.gs`):** ao marcar **Concluído** (Coluna A), pinta a linha de verde e move para `Histórico (Aplicadas)`; ao marcar **Rejeitado** (Coluna B), abre um **modal** perguntando o motivo, pinta de vermelho, grava na Coluna Q (`Motivo da Rejeição`) e move para `Histórico (Rejeitadas)`.
+  - **Aprendizado contínuo:** antes da próxima busca, `gsheets_sync.py pull` exporta os motivos para `config/rejeicoes_feedback.json` para evitar vagas similares no futuro.
+- **Hospedagem de PDFs no GitHub Releases (`upload_pdfs_release.py`):**
+  - Faz upload incremental apenas dos PDFs novos e gera links diretos de download na coluna `Currículo Personalizado (PDF)` da planilha. *(Opcional: pode ser desabilitado no JSON).*
+- **Resumo Diário por E-mail (`send_report.py`):**
+  - Envia e-mail em Markdown com os contadores do dia, lista de vagas aplicadas/pendentes e link da planilha online (sem anexos pesados). *(Opcional: pode ser desabilitado no JSON).*
+
+---
+
+## Pré-requisitos
+
+| Ferramenta | Para que serve | Obrigatório? |
+|---|---|---|
+| **Python 3.10+** | Execução dos scripts | Sim |
+| **[uv](https://docs.astral.sh/uv/)** | Execução isolada com dependências (`openpyxl`, `pypdf`, `python-docx`, `playwright`) | Sim (ou `pip install -r requirements.txt`) |
+| **Node.js / `npx`** | Playwright MCP no navegador | Sim |
+| **Google Chrome** | Navegação LinkedIn e renderização PDF | Sim (ou Chromium do Playwright) |
+| **[GitHub CLI (`gh`)](https://cli.github.com/)** | Publicação incremental dos PDFs em Releases | Opcional (se `github.habilitado = true`) |
+| **Antigravity + MCPs/Plugins** | Execução da Skill `/linkedin_vagas`, Playwright MCP, `gsheets` CLI e `gmail` CLI | Recomendado para automação completa |
+
+---
+
+## Passo a Passo de Configuração
+
+### 1. Criar seu projeto a partir deste template
+
+No GitHub, clique em **"Use this template"** (ou clone diretamente):
+
+```bash
+git clone https://github.com/PedroFAraujo/resumee-template.git meu-buscador-vagas
+cd meu-buscador-vagas
+```
+
+### 2. Inicializar os arquivos locais
+
+```bash
+python3 scripts/setup.py
+```
+
+Esse comando cria (sem sobrescrever se já existirem):
+- `config/perfil_busca.json` (a partir de `config/perfil_busca.example.json`)
+- `config/curriculo_base.json` (a partir de `config/curriculo_base.example.json`)
+- `.env` (a partir de `.env.example`)
+- `planilhas/historico_vagas.json` e diretório `curriculos/personalizados/`
+
+### 3. Configurar credenciais (`.env`)
+
+Edite o arquivo `.env` na raiz do projeto:
+
+```dotenv
+LINKEDIN_EMAIL=seu.email@exemplo.com
+LINKEDIN_PASSWORD=sua_senha_do_linkedin
+CHROME_BIN=
+```
+
+> Nunca suba o `.env` para o Git — ele já está protegido no `.gitignore`.
+
+### 4. Configurar perfil de busca e integrações (`config/perfil_busca.json`)
+
+Edite `config/perfil_busca.json` conforme seus dados e preferências:
+
+| Seção | O que configurar |
+|---|---|
+| `candidato` | Nome completo, cidade, telefones, e-mail e URL do LinkedIn. |
+| `linkedin_auth` | `auto_login: true` e `usar_env: true` (lê do `.env`). |
+| `metricas_reais_confirmadas` | Seus números reais de impacto para garantir fidelidade nos currículos. |
+| `filtros_linkedin.localidades` | Cidades/regiões desejadas e modelos (`Presencial`, `Híbrido`, `Remoto`). |
+| `filtros_linkedin.cargos_excluidos` | Termos de cargos a ignorar sempre (por similaridade). |
+| `filtros_linkedin.cargos_excluidos_condicionais` | Excluir apenas certos níveis de um termo (ex.: excluir `Sênior`, aceitar `Júnior`/`Pleno`). |
+| `filtros_linkedin.tipos_contrato_excluidos` | Ex.: `["PJ", "Pessoa Jurídica"]` ou `[]` para aceitar qualquer regime. |
+| `filtros_linkedin.excluir_finais_de_semana` | `true` para descartar escala 6x1 / trabalho aos sábados ou domingos. |
+| `respostas_padrao` | Início imediato (`true`/`false`), `cidades_nao_disponiveis_presencial_hibrido` (ex.: `["Cidade X"]`) e `palavras_pausar_manual`. |
+| `frentes` | Suas áreas-alvo (1 a 4 frentes), cada uma com `nome`, `cv_pdf` (ex.: `"curriculos/CV_Nome_Frente.pdf"`), `buscas_booleanas` e `termos_busca`. |
+| `github` | `habilitado` (`true`/`false`), `usuario`, `repo` (`usuario/repo-curriculos`) e `release_tag`. |
+| `google_sheets` | `habilitado`, `conta_google` (opcional se usar conta padrão), `titulo_planilha`, `compartilhado_com` (deixe `spreadsheet_id` vazio para o `init` criar automaticamente). |
+| `notificacao_email` | `habilitado`, `remetente` (conta do plugin Gmail), `destinatario`, `saudacao_nome` e `assunto_padrao`. |
+
+> **Dica:** Você pode usar o sistema **só localmente** se quiser! Basta definir `"habilitado": false` em `github`, `google_sheets` e/ou `notificacao_email`.
+
+### 5. Configurar sua base de currículo (`config/curriculo_base.json`)
+
+O arquivo `config/curriculo_base.json` alimenta tanto os currículos mestres (`generate_cvs.py`) quanto a personalização automática por vaga (`tailor_cvs.py`).
+
+Adapte para qualquer profissão editando:
+1. **`candidato`:** `nome_completo`, `prefixo_arquivo` (usado no nome `CV_<Prefixo>_<Empresa>_<JobID>.pdf`), `linha_contato`, `cor_destaque_hex`.
+2. **`verificacao_pdf.termos_obrigatorios`:** palavras/números reais que obrigatoriamente devem aparecer em todo PDF gerado (garante integridade após ajuste de escala para 1 página).
+3. **`formacao` e `idiomas_cursos`:** suas graduações, certificações e idiomas.
+4. **`tags_personalizacao`:** mapeamento de palavras-chave da vaga para `subtitulo`, `destaque_resumo` e `skill`.
+   - *Exemplo para Engenheiro de Software:* crie tags como `backend_python`, `cloud_aws`, `arquitetura_api`, `devops_ci`.
+   - *Exemplo para Marketing/Vendas:* crie tags como `crm_funil`, `midia_paga`, `seo_conteudo`, `b2b_enterprise`.
+5. **`experiencias`:** suas empresas anteriores com `cargo_padrao`, `cargo_por_frente` e `bullets` anotados com `tags`, `frentes` e `prioridade`.
+6. **`curriculos_mestres`:** 1 entrada por frente (alinhada ao campo `nome` em `perfil_busca.json -> frentes`).
+
+Em seguida, gere e valide seus currículos mestres:
+
+```bash
+uv run --with python-docx --with pypdf --with playwright python3 scripts/generate_cvs.py
+```
+
+### 6. Configurar GitHub Releases (opcional, para links de download na planilha)
+
+Autentique o `gh` CLI com sua conta do GitHub:
+
+```bash
+gh auth login --hostname github.com --web
+```
+
+Certifique-se de preencher `github.usuario` e `github.repo` em `config/perfil_busca.json`. Na primeira execução de `python3 scripts/upload_pdfs_release.py`, se o repositório e a release ainda não existirem, o script cria ambos automaticamente.
+
+### 7. Configurar Google Sheets + Apps Script (opcional)
+
+1. Inicialize a planilha online (certifique-se de que o plugin `gsheets` esteja conectado):
+   ```bash
+   uv run --with openpyxl python3 scripts/gsheets_sync.py init
+   ```
+   O comando cria a planilha no Google Drive, grava `spreadsheet_id` e `spreadsheet_url` automaticamente em `config/perfil_busca.json`, compartilha com `compartilhado_com` (se diferente da conta dona) e cria as 4 abas com formatação condicional.
+2. Abra a planilha criada no navegador e vá em **Extensões → Apps Script**.
+3. Cole o conteúdo completo de [`scripts/sheets_auto_move.gs`](scripts/sheets_auto_move.gs) e salve.
+4. No seletor de funções no topo do editor, escolha **`instalarAutomacao`** e clique em **Executar** (autorize as permissões na primeira vez).
+5. Pronto! Marcar **Concluído** move a vaga em verde para `Histórico (Aplicadas)` e marcar **Rejeitado** abre o modal de motivo e move em vermelho para `Histórico (Rejeitadas)`.
+
+### 8. Configurar Playwright MCP e instalar a Skill no Antigravity
+
+Instale a skill parametrizada com o caminho absoluto do seu projeto:
+
+```bash
+python3 scripts/setup.py --install-skill --skill-name linkedin_vagas
+```
+
+Isso cria `~/.gemini/config/skills/linkedin_vagas/SKILL.md` e imprime o bloco exato para adicionar ao seu `~/.gemini/config/mcp_config.json` (com `--output-dir <SUA_PASTA>/.playwright-mcp` e `--allow-unrestricted-file-access`, necessários para o upload de PDFs no navegador).
+
+### 9. Validar toda a configuração
+
+```bash
+python3 scripts/setup.py --validate
+```
+
+---
+
+## Como Usar no Dia a Dia
+
+### Modo Automático (via Skill no Chat do Antigravity)
+
+Basta digitar no chat:
+
+```text
+/linkedin_vagas
+```
+
+O agente executará o ciclo completo:
+1. Sincroniza suas marcações e motivos de rejeição do Google Sheets (`gsheets_sync.py pull`).
+2. Gera os coletores com janela dinâmica e coleta novas vagas em abas paralelas no Chrome.
+3. Filtra vagas fora do perfil, PJ, escalas proibidas, cidades restritas e vagas similares às suas rejeições anteriores.
+4. Gera 1 PDF ATS personalizado para cada vaga aprovada antes de aplicar.
+5. Envia candidaturas Easy Apply usando exclusivamente o PDF personalizado e respeitando suas `respostas_padrao`.
+6. Atualiza `planilhas/vagas_linkedin.xlsx`, publica apenas os PDFs novos no GitHub Releases, sincroniza o Google Sheets (`gsheets_sync.py push`) e envia o resumo por e-mail (`send_report.py`).
+
+### Gerenciando a Planilha Online
+
+- **Vagas `Não Aplicado (Externo)` (amarelo)** ou **`Pendente - Ação Manual` (laranja):**
+  - Baixe o PDF personalizado na coluna **Currículo Personalizado (PDF)**.
+  - Acesse o **Link da Vaga** e conclua a candidatura.
+  - Volte na planilha e marque **Concluído** (Coluna A).
+- **Vagas que você não quer:**
+  - Marque **Rejeitado** (Coluna B) e digite o motivo no modal (ex.: *"salário abaixo"*, *"exige inglês fluente"*, *"muito longe"*).
+  - Na próxima execução, o agente lê `config/rejeicoes_feedback.json` e evita vagas semelhantes.
+
+---
+
+## Referência Rápida de Comandos
+
+```bash
+# Setup e validação
+python3 scripts/setup.py
+python3 scripts/setup.py --validate
+python3 scripts/setup.py --install-skill --skill-name linkedin_vagas
+
+# Gerar currículos mestres (MD, DOCX e PDF 1 página)
+uv run --with python-docx --with pypdf --with playwright python3 scripts/generate_cvs.py
+
+# Tracker local de vagas
+uv run --with openpyxl python3 scripts/tracker.py init
+uv run --with openpyxl python3 scripts/tracker.py stats
+uv run --with openpyxl python3 scripts/tracker.py upsert --json vagas.json
+
+# Gerar PDFs personalizados para vagas sem PDF (ou para todas com --all)
+uv run --with playwright --with pypdf --with openpyxl python3 scripts/tailor_cvs.py --missing
+
+# Preparar scripts JS de coleta e Easy Apply
+python3 scripts/prepare_collector.py
+
+# Publicar PDFs novos no GitHub Releases
+python3 scripts/upload_pdfs_release.py
+
+# Sincronizar Google Sheets
+uv run --with openpyxl python3 scripts/gsheets_sync.py init
+uv run --with openpyxl python3 scripts/gsheets_sync.py pull
+uv run --with openpyxl python3 scripts/gsheets_sync.py push
+
+# Simular ou enviar resumo por e-mail
+python3 scripts/send_report.py --dry-run
+python3 scripts/send_report.py
+```
+
+---
+
+## Adaptando para Outras Pessoas
+
+Para configurar outra pessoa (ex.: amigo, cliente ou familiar):
+1. Crie uma nova cópia/clone do repositório para essa pessoa (ou use diretórios separados).
+2. Rode `python3 scripts/setup.py`.
+3. Preencha `config/perfil_busca.json`, `config/curriculo_base.json` e `.env` com os dados da pessoa.
+4. Rode `python3 scripts/setup.py --install-skill --skill-name linkedin_<nome>` para ter um comando dedicado (ex.: `/linkedin_ana`, `/linkedin_carlos`).
+
+---
+
+## Segurança e Privacidade
+
+- Nunca faça commit de `.env`, `config/perfil_busca.json`, `config/curriculo_base.json`, `config/rejeicoes_feedback.json`, `planilhas/*.json|xlsx|csv` ou `curriculos/*.pdf|docx|md`.
+- Se você optar por publicar PDFs no GitHub Releases de um repositório público, lembre-se de que os PDFs ficarão acessíveis pelo link direto da release (útil para baixar de qualquer dispositivo). Caso prefira manter tudo estritamente local, defina `"habilitado": false` em `github` no `config/perfil_busca.json`.
+- O coletor e os scripts de Easy Apply **nunca** tentam contornar CAPTCHA ou 2FA — caso o LinkedIn solicite verificação, a execução para imediatamente para intervenção humana.
+
+---
+
+## Troubleshooting
+
+- **PDF excedeu 1 página ao gerar:** reduza o tamanho do resumo ou a quantidade de `bullets` / `max_bullets` em `config/curriculo_base.json` (o renderizador tenta 3 níveis de escala automaticamente antes de falhar).
+- **Playwright não encontra Chrome:** defina `CHROME_BIN=/caminho/para/chrome` no `.env`, ou instale o navegador do Playwright com `uv run --with playwright playwright install chromium`.
+- **Upload de arquivo falha no Easy Apply:** confirme se `--allow-unrestricted-file-access` e o `--output-dir` correto estão configurados no `playwright` dentro de `~/.gemini/config/mcp_config.json`.
+- **Erro de permissão no Google Sheets ou Gmail:** verifique as contas autenticadas no painel de Plugins do Antigravity (`gsheets` e `gmail`) e confirme se `google_sheets.conta_google` / `notificacao_email.remetente` correspondem a uma conta conectada (ou deixe vazio para usar a conta padrão).
+
+---
+
+## Licença
+
+Distribuído sob a licença MIT. Veja [LICENSE](LICENSE).

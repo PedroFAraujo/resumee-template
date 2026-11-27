@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Onboarding, validação de ambiente e instalador da Skill do ecossistema resumee-template."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import common  # noqa: E402
+
+
+def _copy_if_missing(src: Path, dst: Path) -> str:
+    if dst.exists():
+        return "exists"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+    return "created"
+
+
+def cmd_init() -> dict:
+    """Cria arquivos iniciais de configuração a partir dos exemplos e prepara diretórios."""
+    common.CURRICULOS_DIR.mkdir(parents=True, exist_ok=True)
+    common.PERSONALIZADOS_DIR.mkdir(parents=True, exist_ok=True)
+    common.PLANILHAS_DIR.mkdir(parents=True, exist_ok=True)
+
+    results = {
+        "perfil_busca.json": _copy_if_missing(common.PERFIL_EXAMPLE_PATH, common.PERFIL_PATH),
+        "curriculo_base.json": _copy_if_missing(common.CURRICULO_BASE_EXAMPLE_PATH, common.CURRICULO_BASE_PATH),
+        ".env": _copy_if_missing(common.BASE_DIR / ".env.example", common.ENV_PATH),
+    }
+
+    if not common.HISTORICO_PATH.exists():
+        common.HISTORICO_PATH.write_text('{\n  "vagas": {}\n}\n', encoding="utf-8")
+        results["historico_vagas.json"] = "created"
+    else:
+        results["historico_vagas.json"] = "exists"
+
+    print("Setup inicial concluído:")
+    for name, status in results.items():
+        tag = "criado" if status == "created" else "já existia (preservado)"
+        print(f"  - {name}: {tag}")
+
+    print("\nPróximos passos:")
+    print("  1. Edite config/perfil_busca.json com seus dados, frentes, buscas e integrações.")
+    print("  2. Edite config/curriculo_base.json com suas experiências, formação e tags.")
+    print("  3. Defina LINKEDIN_EMAIL e LINKEDIN_PASSWORD no arquivo .env.")
+    print("  4. Gere os CVs mestres: uv run --with python-docx --with pypdf --with playwright scripts/generate_cvs.py")
+    print("  5. Valide tudo com: python3 scripts/setup.py --validate")
+    return results
+
+
+def _check_tool(cmd: list[str]) -> bool:
+    exe = shutil.which(cmd[0])
+    if not exe:
+        return False
+    if len(cmd) == 1:
+        return True
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return res.returncode == 0
+
+
+def cmd_validate(as_json: bool = False) -> int:
+    """Valida arquivos de configuração, placeholders, ferramentas CLI e PDFs mestres."""
+    common.load_dotenv()
+    issues: list[str] = []
+    warnings: list[str] = []
+
+    perfil: dict = {}
+    if not common.PERFIL_PATH.exists():
+        issues.append("config/perfil_busca.json não encontrado (rode `python3 scripts/setup.py`).")
+    else:
+        try:
+            perfil = common.load_perfil()
+        except json.JSONDecodeError as exc:
+            issues.append(f"config/perfil_busca.json com JSON inválido: {exc}")
+
+    cv_cfg: dict = {}
+    if not common.CURRICULO_BASE_PATH.exists():
+        issues.append("config/curriculo_base.json não encontrado (rode `python3 scripts/setup.py`).")
+    else:
+        try:
+            cv_cfg = common.load_curriculo_base()
+        except json.JSONDecodeError as exc:
+            issues.append(f"config/curriculo_base.json com JSON inválido: {exc}")
+
+    if perfil:
+        cand = perfil.get("candidato", {})
+        if common.is_placeholder(cand.get("nome")):
+            warnings.append("candidato.nome em perfil_busca.json ainda usa valor de exemplo.")
+        if common.is_placeholder(cand.get("email")):
+            warnings.append("candidato.email em perfil_busca.json ainda usa valor de exemplo.")
+        if common.is_placeholder(cand.get("linkedin")):
+            warnings.append("candidato.linkedin em perfil_busca.json ainda usa valor de exemplo.")
+
+        email_auth, pass_auth = common.get_linkedin_credentials(perfil)
+        if perfil.get("linkedin_auth", {}).get("auto_login", True) and (not email_auth or not pass_auth):
+            warnings.append("Credenciais do LinkedIn não definidas (.env LINKEDIN_EMAIL / LINKEDIN_PASSWORD).")
+
+        gh = perfil.get("github", {})
+        if gh.get("habilitado", True) and (common.is_placeholder(gh.get("usuario")) or common.is_placeholder(gh.get("repo"))):
+            warnings.append("github.usuario / github.repo ainda usam placeholders em perfil_busca.json.")
+
+        notif = perfil.get("notificacao_email", {})
+        if notif.get("habilitado", True):
+            if common.is_placeholder(notif.get("destinatario")):
+                warnings.append("notificacao_email.destinatario ainda usa placeholder.")
+            if common.is_placeholder(notif.get("remetente")):
+                warnings.append("notificacao_email.remetente ainda usa placeholder (ou deixe vazio para conta padrão).")
+
+        gs = perfil.get("google_sheets", {})
+        if gs.get("habilitado", True) and not str(gs.get("spreadsheet_id") or "").strip():
+            warnings.append("google_sheets.spreadsheet_id vazio — execute `uv run --with openpyxl scripts/gsheets_sync.py init`.")
+
+        for frente in perfil.get("frentes", []):
+            pdf_p = common.resolve_path(frente.get("cv_pdf", ""))
+            if not pdf_p.exists():
+                warnings.append(f"CV mestre da frente '{frente.get('nome')}' ainda não gerado: {pdf_p}")
+
+    if cv_cfg:
+        cand_cv = cv_cfg.get("candidato", {})
+        if common.is_placeholder(cand_cv.get("nome_completo")):
+            warnings.append("candidato.nome_completo em curriculo_base.json ainda usa valor de exemplo.")
+
+    tools = {
+        "python3": _check_tool(["python3", "--version"]),
+        "uv": _check_tool(["uv", "--version"]),
+        "node": _check_tool(["node", "--version"]),
+        "npx": _check_tool(["npx", "--version"]),
+        "gh": _check_tool(["gh", "--version"]),
+        "gsheets": _check_tool(["gsheets", "--help"]),
+        "gmail": _check_tool(["gmail", "--help"]),
+        "chrome_bin": common.find_chrome_bin(),
+    }
+
+    report = {
+        "base_dir": str(common.BASE_DIR),
+        "valid": len(issues) == 0,
+        "issues": issues,
+        "warnings": warnings,
+        "tools": tools,
+    }
+
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if not issues else 1
+
+    print(f"Projeto: {common.BASE_DIR}")
+    print("\nFerramentas:")
+    for name, val in tools.items():
+        status = f"OK ({val})" if isinstance(val, str) else ("OK" if val else "NÃO ENCONTRADO")
+        print(f"  - {name}: {status}")
+
+    if issues:
+        print("\nErros bloqueantes:")
+        for item in issues:
+            print(f"  [ERRO] {item}")
+
+    if warnings:
+        print("\nPendências de personalização / inicialização:")
+        for item in warnings:
+            print(f"  [AVISO] {item}")
+
+    if not issues and not warnings:
+        print("\nTudo configurado e pronto para uso!")
+
+    return 0 if not issues else 1
+
+
+def cmd_install_skill(skill_name: str, dest_root: Path) -> None:
+    """Instala a skill parametrizada a partir de skill/SKILL.template.md."""
+    template_path = common.BASE_DIR / "skill" / "SKILL.template.md"
+    if not template_path.exists():
+        raise FileNotFoundError(f"Template da skill não encontrado: {template_path}")
+
+    perfil = common.load_perfil(required=False)
+    candidate_name = str(perfil.get("candidato", {}).get("nome") or "Candidato(a)").strip()
+
+    content = template_path.read_text(encoding="utf-8")
+    content = (
+        content.replace("{{SKILL_NAME}}", skill_name)
+        .replace("{{PROJECT_DIR}}", str(common.BASE_DIR))
+        .replace("{{CANDIDATE_NAME}}", candidate_name)
+    )
+
+    out_dir = dest_root.expanduser() / skill_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / "SKILL.md"
+    out_file.write_text(content, encoding="utf-8")
+
+    mcp_snippet = {
+        "playwright": {
+            "command": "npx",
+            "args": [
+                "@playwright/mcp@latest",
+                "--output-dir",
+                str(common.PLAYWRIGHT_DIR),
+                "--allow-unrestricted-file-access",
+            ],
+        }
+    }
+
+    print(f"Skill instalada em: {out_file}")
+    print(f"Comando no chat: /{skill_name}")
+    print("\nCertifique-se de que seu ~/.gemini/config/mcp_config.json contenha:")
+    print(json.dumps(mcp_snippet, ensure_ascii=False, indent=2))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Setup e validação do ecossistema resumee-template")
+    parser.add_argument("--validate", action="store_true", help="Valida configurações e ferramentas")
+    parser.add_argument("--json", action="store_true", help="Saída em JSON (com --validate)")
+    parser.add_argument("--install-skill", action="store_true", help="Instala a skill no diretório de skills do Antigravity")
+    parser.add_argument("--skill-name", default="linkedin_vagas", help="Nome do comando/pasta da skill (padrão: linkedin_vagas)")
+    parser.add_argument("--dest", default="~/.gemini/config/skills", help="Diretório raiz das skills")
+    args = parser.parse_args()
+
+    if args.install_skill:
+        cmd_install_skill(args.skill_name, Path(args.dest))
+    elif args.validate:
+        sys.exit(cmd_validate(as_json=args.json))
+    else:
+        cmd_init()
+
+
+if __name__ == "__main__":
+    main()

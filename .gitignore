@@ -1,0 +1,24 @@
+# Segredos e configurações pessoais
+.env
+config/perfil_busca.json
+config/curriculo_base.json
+config/rejeicoes_feedback.json
+
+# Currículos gerados com dados pessoais
+curriculos/*.pdf
+curriculos/*.docx
+curriculos/*.md
+curriculos/personalizados/*.pdf
+
+# Planilhas e histórico de vagas
+planilhas/historico_vagas.json
+planilhas/vagas_linkedin.csv
+planilhas/vagas_linkedin.xlsx
+
+# Runtime, navegador e Python
+.browser_profile/
+.playwright-mcp/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store

@@ -1,0 +1,206 @@
+{
+  "candidato": {
+    "nome_completo": "MARIA OLIVEIRA",
+    "prefixo_arquivo": "Maria",
+    "linha_contato": "São Paulo – SP • (11) 99999-0000 • candidato@exemplo.com • linkedin.com/in/seu-perfil",
+    "cor_destaque_hex": "#164e78",
+    "idioma_html": "pt-BR"
+  },
+  "verificacao_pdf": {
+    "termos_obrigatorios": [
+      "MARIA OLIVEIRA",
+      "linkedin.com/in/seu-perfil",
+      "12",
+      "40",
+      "150"
+    ]
+  },
+  "formacao": [
+    "Pós-graduação em Gestão de Negócios e Projetos | Universidade Exemplo – 2022 (concluída)",
+    "Bacharelado em Administração de Empresas | Universidade Exemplo – 2018"
+  ],
+  "idiomas_cursos": [
+    "Inglês: Intermediário / Avançado",
+    "Scrum e Métodos Ágeis • Power BI e SQL para Negócios • Excel Avançado"
+  ],
+  "tags_personalizacao": {
+    "processos": {
+      "keywords": ["processo", "fluxograma", "melhoria continua", "lean", "bpm", "backoffice", "operacoes", "padronizac"],
+      "subtitulo": "PROCESSOS E OPERAÇÕES",
+      "destaque_resumo": "mapeamento, padronização e automação de 18 fluxos operacionais entre áreas",
+      "skill": "Mapeamento de Processos (BPMN), Melhoria Contínua e Backoffice"
+    },
+    "dados_bi": {
+      "keywords": ["dado", "bi", "power bi", "sql", "indicador", "kpi", "dashboard", "relatorio", "analit"],
+      "subtitulo": "INDICADORES, BI E DADOS",
+      "destaque_resumo": "construção de dashboards executivos e análise de KPIs em Power BI, SQL e Excel",
+      "skill": "Power BI, SQL, Excel Avançado e Indicadores (KPIs)"
+    },
+    "projetos": {
+      "keywords": ["projeto", "pmo", "scrum", "kanban", "cronograma", "entrega", "implantac", "go-live"],
+      "subtitulo": "PROJETOS E IMPLANTAÇÃO",
+      "destaque_resumo": "liderança de 12 entregas trimestrais com redução de 25% no tempo de ciclo",
+      "skill": "Gestão de Projetos, PMO, Scrum/Kanban e Implantações"
+    },
+    "erp_sistemas": {
+      "keywords": ["erp", "sistema", "crm", "integrac", "parametrizac", "automac", "saas"],
+      "subtitulo": "SISTEMAS CORPORATIVOS E ERP",
+      "destaque_resumo": "operação, parametrização e sustentação funcional de sistemas ERP e CRM",
+      "skill": "Sistemas ERP/CRM, Parametrização e Integrações Operacionais"
+    },
+    "atendimento_sla": {
+      "keywords": ["suporte", "chamado", "sla", "atendimento", "service desk", "ticket", "n1", "n2"],
+      "subtitulo": "ATENDIMENTO E CONTROLE DE SLA",
+      "destaque_resumo": "atendimento estruturado de cerca de 150 demandas/mês com 96% de aderência ao SLA",
+      "skill": "Gestão de Chamados, Controle de SLA e Suporte a Usuários"
+    },
+    "gestao_stakeholders": {
+      "keywords": ["stakeholder", "treinamento", "capacitac", "fornecedor", "contrato", "negociac", "comunicac"],
+      "subtitulo": "STAKEHOLDERS E CAPACITAÇÃO",
+      "destaque_resumo": "alinhamento com áreas de negócio, fornecedores e capacitação de equipes",
+      "skill": "Alinhamento com Stakeholders, Documentação e Treinamento"
+    }
+  },
+  "skills_padrao": [
+    "Mapeamento de Processos e Melhoria Contínua",
+    "Power BI, SQL e Excel Avançado",
+    "Gestão de Projetos (Scrum / Kanban)",
+    "Sistemas ERP e CRM",
+    "Análise de Indicadores (KPIs) e SLA"
+  ],
+  "resumo_template": {
+    "abertura": "Profissional graduada em Administração com Pós-graduação em Gestão de Negócios e Projetos, direcionada à posição de {cargo} ({empresa}). ",
+    "nota_setor_condicional": {
+      "tags_gatilho": ["erp_sistemas"],
+      "se_ativo": "Experiência consolidada em sistemas corporativos, processos e dados, ",
+      "padrao": "Trajetória sólida em operações corporativas, análise de indicadores e melhoria contínua, "
+    },
+    "fechamento": "Perfil analítico, orientado a prazos, qualidade das entregas e colaboração entre áreas.",
+    "max_destaques": 4,
+    "max_skills": 7
+  },
+  "experiencias": [
+    {
+      "empresa": "HORIZONTE SOLUÇÕES CORPORATIVAS",
+      "periodo": "Março/2024 – Atual",
+      "cargo_padrao": "Analista de Operações e Projetos Pleno",
+      "cargo_por_frente": {
+        "Operações e Processos": "Analista de Operações e Processos Pleno",
+        "Análise e Dados": "Analista de Operações e Indicadores (BI)",
+        "Gestão de Projetos": "Analista de Projetos e Operações Pleno"
+      },
+      "max_bullets": 3,
+      "bullets": [
+        {
+          "texto": "Liderança de 12 entregas trimestrais multifuncionais com metodologias ágeis (Scrum/Kanban), reduzindo em 25% o tempo de ciclo entre áreas.",
+          "tags": ["projetos", "gestao_stakeholders"],
+          "frentes": ["Gestão de Projetos", "Operações e Processos"],
+          "prioridade": 1
+        },
+        {
+          "texto": "Estruturação de painéis gerenciais em Power BI e consultas SQL para acompanhamento diário de produtividade, gargalos operacionais e metas.",
+          "tags": ["dados_bi", "processos"],
+          "frentes": ["Análise e Dados", "Operações e Processos"],
+          "prioridade": 2
+        },
+        {
+          "texto": "Padronização e revisão de fluxos críticos de backoffice e sistemas ERP/CRM, ampliando a rastreabilidade de aprovações e prazos.",
+          "tags": ["processos", "erp_sistemas"],
+          "frentes": ["Operações e Processos", "Gestão de Projetos"],
+          "prioridade": 3
+        }
+      ]
+    },
+    {
+      "empresa": "NOVA ERA SERVIÇOS DIGITAIS",
+      "periodo": "Janeiro/2022 – Fevereiro/2024",
+      "cargo_padrao": "Analista de Processos e Sistemas",
+      "cargo_por_frente": {
+        "Operações e Processos": "Analista de Processos e Sistemas",
+        "Análise e Dados": "Analista de Dados Operacionais",
+        "Gestão de Projetos": "Analista de Implantação e Processos"
+      },
+      "max_bullets": 2,
+      "bullets": [
+        {
+          "texto": "Mapeamento (BPMN) e automação de 18 fluxos operacionais internos, gerando economia média de 40 horas/mês em atividades manuais.",
+          "tags": ["processos", "erp_sistemas"],
+          "frentes": ["Operações e Processos", "Gestão de Projetos"],
+          "prioridade": 1
+        },
+        {
+          "texto": "Apoio à implantação de módulos corporativos, treinamento de equipes usuárias e criação de relatórios de acompanhamento em Excel e Power BI.",
+          "tags": ["projetos", "dados_bi", "gestao_stakeholders"],
+          "frentes": ["Gestão de Projetos", "Análise e Dados"],
+          "prioridade": 2
+        }
+      ]
+    },
+    {
+      "empresa": "ALFA TECNOLOGIA E NEGÓCIOS",
+      "periodo": "Maio/2019 – Dezembro/2021",
+      "cargo_padrao": "Analista de Suporte Operacional",
+      "cargo_por_frente": {
+        "Operações e Processos": "Analista de Suporte e Operações",
+        "Análise e Dados": "Analista de Indicadores e SLA",
+        "Gestão de Projetos": "Analista de Suporte e Projetos"
+      },
+      "max_bullets": 2,
+      "bullets": [
+        {
+          "texto": "Atendimento e resolução de média de 150 demandas/mês em sistemas internos e rotinas administrativas, mantendo 96% de aderência ao SLA.",
+          "tags": ["atendimento_sla", "erp_sistemas"],
+          "frentes": ["Operações e Processos", "Gestão de Projetos"],
+          "prioridade": 1
+        },
+        {
+          "texto": "Consolidação semanal de indicadores de atendimento, análise de causa raiz de incidentes recorrentes e interface com fornecedores.",
+          "tags": ["dados_bi", "atendimento_sla", "gestao_stakeholders"],
+          "frentes": ["Análise e Dados", "Operações e Processos"],
+          "prioridade": 2
+        }
+      ]
+    }
+  ],
+  "curriculos_mestres": [
+    {
+      "frente": "Operações e Processos",
+      "slug": "CV_Maria_Operacoes_Processos",
+      "subtitulo": "ANALISTA DE OPERAÇÕES E PROCESSOS  |  MELHORIA CONTÍNUA, BPMN E ERP",
+      "subtitulo_fallback_specs": ["OPERAÇÕES E PROCESSOS", "BPMN E MELHORIA CONTÍNUA", "INDICADORES E SLA"],
+      "resumo": "Analista de Operações e Processos com mais de 6 anos de experiência em mapeamento de fluxos, padronização de rotinas corporativas, sustentação de sistemas ERP/CRM e gestão de SLA. Histórico comprovado na automação de 18 fluxos operacionais (economia de 40 horas/mês), liderança de 12 entregas trimestrais e atendimento de 150 demandas/mês com 96% de SLA.",
+      "destaques_fallback": [
+        "automação de 18 fluxos operacionais e economia de 40 horas/mês",
+        "liderança de 12 entregas trimestrais com 25% menos tempo de ciclo e 96% de SLA em 150 demandas/mês"
+      ],
+      "skills": "Mapeamento de Processos (BPMN) • Melhoria Contínua e Backoffice • Sistemas ERP/CRM • Gestão de SLA (150 demandas/mês) • Power BI e SQL • Scrum/Kanban • Excel Avançado",
+      "skills_extras_frente": ["Mapeamento de Processos (BPMN)", "Backoffice e Controle Operacional"]
+    },
+    {
+      "frente": "Análise e Dados",
+      "slug": "CV_Maria_Analise_Dados",
+      "subtitulo": "ANALISTA DE DADOS E BI  |  POWER BI, SQL, KPIS E OPERAÇÕES",
+      "subtitulo_fallback_specs": ["POWER BI E SQL", "INDICADORES E KPIS", "ANÁLISE OPERACIONAL"],
+      "resumo": "Analista de Dados e BI com sólida base em Administração e Pós-graduação em Gestão de Negócios. Experiência na construção de dashboards em Power BI, consultas SQL, análise de produtividade e acompanhamento de SLA (150 demandas/mês com 96% de aderência), apoiando a redução de 25% no tempo de ciclo em 12 entregas trimestrais e automação de 18 fluxos (40 horas/mês economizadas).",
+      "destaques_fallback": [
+        "construção de dashboards em Power BI, consultas SQL e KPIs operacionais",
+        "redução de 25% no tempo de ciclo e automação de 18 fluxos (40 horas/mês)"
+      ],
+      "skills": "Power BI (DAX / Modelagem) • SQL • Excel Avançado • Indicadores de Desempenho (KPIs) e SLA • Análise de Processos • Sistemas ERP/CRM • Gestão Ágil",
+      "skills_extras_frente": ["Power BI (DAX / Modelagem)", "SQL e Análise de Dados"]
+    },
+    {
+      "frente": "Gestão de Projetos",
+      "slug": "CV_Maria_Gestao_Projetos",
+      "subtitulo": "ANALISTA DE PROJETOS E PMO  |  SCRUM, IMPLANTAÇÕES E OPERAÇÕES",
+      "subtitulo_fallback_specs": ["GESTÃO DE PROJETOS E PMO", "SCRUM E KANBAN", "IMPLANTAÇÃO E PROCESSOS"],
+      "resumo": "Analista de Projetos e Operações com Pós-graduação em Gestão de Negócios e Projetos e experiência em PMO, implantações de sistemas e métodos ágeis. Liderança de 12 entregas trimestrais com redução de 25% no tempo de ciclo, automação de 18 fluxos (40 horas/mês) e controle de 150 demandas/mês com 96% de aderência ao SLA.",
+      "destaques_fallback": [
+        "liderança de 12 entregas trimestrais com redução de 25% no tempo de ciclo",
+        "implantação de sistemas, alinhamento com stakeholders e automação de 18 fluxos"
+      ],
+      "skills": "Gestão de Projetos e PMO • Scrum e Kanban • Implantação de Sistemas ERP/CRM • Alinhamento com Stakeholders • Mapeamento de Processos (BPMN) • Power BI e SQL • Controle de SLA",
+      "skills_extras_frente": ["Gestão de Projetos (PMO)", "Scrum / Kanban e Implantações"]
+    }
+  ]
+}
