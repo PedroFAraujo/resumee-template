@@ -1,8 +1,8 @@
-# Resumee Template — Automação Inteligente de Vagas no LinkedIn
+# Resumee Template — Automação Inteligente Multi-Fontes de Vagas (LinkedIn + Portais Externos)
 
-Template completo, modular e **100% configurável** para buscar vagas no LinkedIn, filtrar oportunidades com precisão, gerar currículos **ATS de 1 página em PDF** adaptados por vaga, realizar candidaturas **Easy Apply**, manter uma planilha bidirecional no **Google Sheets** com aprendizado contínuo de rejeições, hospedar PDFs no **GitHub Releases** e enviar resumos diários por **Gmail**.
+Template completo, modular e **100% configurável** para buscar vagas no **LinkedIn** e em **portais externos** (`Gupy`, `Pandapé`, `Sólides`, `Indeed`, `Glassdoor`, `Google Jobs`, `Adzuna`, `Jooble`), filtrar e deduplicar oportunidades entre fontes com precisão, gerar currículos **ATS de 1 página em PDF** adaptados por vaga, realizar candidaturas **Easy Apply**, manter uma planilha bidirecional no **Google Sheets** com aprendizado contínuo de rejeições, hospedar PDFs no **GitHub Releases** e enviar resumos diários por **Gmail**.
 
-> **Zero dados pessoais no código-fonte:** todo o comportamento específico do candidato (área, frentes de atuação, currículos, filtros, cidades, e-mails, conta GitHub e credenciais) vive em arquivos de configuração ignorados pelo Git (`.env`, `config/perfil_busca.json`, `config/curriculo_base.json`).
+> **Zero dados pessoais no código-fonte:** todo o comportamento específico do candidato (área, frentes de atuação, currículos, filtros, cidades, portais externos, e-mails, conta GitHub e credenciais) vive em arquivos de configuração ignorados pelo Git (`.env`, `config/perfil_busca.json`, `config/curriculo_base.json`).
 
 ---
 
@@ -13,8 +13,11 @@ flowchart LR
     A["Google Sheets (Apps Script)"] -->|"1. pull + motivos de rejeição"| B["gsheets_sync.py"]
     B --> C["config/rejeicoes_feedback.json"]
     D["config/perfil_busca.json + .env"] --> E["prepare_collector.py"]
-    E -->|"2. Coleta paralela (3 abas)"| F["Playwright Chrome (LinkedIn)"]
-    F -->|"3. Triagem + compatibilidade"| G["tracker.py (historico_vagas.json / XLSX / CSV)"]
+    D --> E2["collect_external_jobs.py"]
+    E -->|"2a. Coleta paralela (3 abas)"| F["Playwright Chrome (LinkedIn)"]
+    E2 -->|"2b. Coleta paralela + liveness"| F2["Gupy / Pandapé / Sólides / Indeed / Glassdoor / APIs"]
+    F -->|"3. Triagem + dedup cross-portal"| G["tracker.py (historico_vagas.json / XLSX / CSV)"]
+    F2 -->|"3. Triagem + dedup cross-portal"| G
     H["config/curriculo_base.json"] --> I["tailor_cvs.py"]
     G --> I
     I -->|"4. PDF 1 página ATS por vaga"| J["curriculos/personalizados/*.pdf"]
@@ -22,7 +25,7 @@ flowchart LR
     J -->|"6. Upload incremental"| L["GitHub Releases"]
     L -->|"Links diretos de download"| B
     G -->|"7. push 4 abas + checkboxes"| B
-    B -->|"8. Link da planilha + resumo"| M["send_report.py (Gmail)"]
+    B -->|"8. Link da planilha + resumo por origem"| M["send_report.py (Gmail)"]
 ```
 
 ---
@@ -32,12 +35,17 @@ flowchart LR
 - **Coleta paralela ultrarrápida no LinkedIn (`prepare_collector.py`):**
   - Abre até 3 abas simultâneas no mesmo navegador Chrome via Playwright MCP.
   - Calcula janela dinâmica de busca (`>= 36h`, expandindo até 7 dias automaticamente se houver dias sem execução).
-  - Deduplica vagas já vistas usando `planilhas/historico_vagas.json`.
-  - Pré-filtra cargos excluídos, exclusões condicionais por nível (ex.: aceitar Júnior, excluir Sênior), contratação PJ/temporária (configurável), escala 6x1 / finais de semana e cidades indisponíveis para presencial/híbrido.
+  - Deduplica vagas já vistas usando `job_id` e `seenFingerprints` (`empresa::cargo`) com paridade Python × JS.
+  - Pré-filtra cargos excluídos, exclusões condicionais por nível, senioridades indesejadas, contratação PJ/autônoma/temporária (configurável), escala 6x1 / finais de semana e cidades/regiões indisponíveis para presencial/híbrido.
   - Suporta lote extra (`pendingOverflow`) para dias com grande volume sem estourar timeout.
+- **Coleta Externa Multi-Fontes em Paralelo (`collect_external_jobs.py` + `scripts/collectors/`):**
+  - Arquitetura modular com conectores paralelos para **Gupy Portal**, **Páginas de Carreiras na Gupy** (`<empresa>.gupy.io`), **Pandapé** (`<empresa>.pandape.infojobs.com.br`), **Sólides**, **Indeed**, **Glassdoor** (via `python-jobspy` opcional) e **APIs gratuitas** (`SerpApi Google Jobs`, `Adzuna`, `Jooble`).
+  - **Deduplicação cross-portal bidirecional (`tracker.job_fingerprint()`):** evita duplicar a mesma vaga entre LinkedIn, Gupy, Indeed, Sólides etc., normalizando sufixos societários, localidade/modelo e removendo parâmetros UTM de URLs.
+  - **Verificação leve de links ativos (`--verify-links`):** detecta páginas removidas ou silent-200 da Gupy antes de enviar para a planilha.
+  - **Filtros determinísticos configuráveis e alertas (`alerta_triagem`):** avalia cidade vs estado (evitando falsos positivos do interior), remuneração mínima CLT, senioridades, vagas temporárias/PcD, empresas rejeitadas anteriormente e bairros a evitar.
 - **Currículos Mestres e Personalizados em PDF ATS (`generate_cvs.py` e `tailor_cvs.py`):**
   - Gera currículos mestres em `.md`, `.docx` e `.pdf` (1 página A4) para cada frente de atuação.
-  - Gera um PDF **1 página ATS** adaptado para cada vaga aprovada, ajustando subtítulo, resumo profissional, competências e ordem de bullets conforme tags detectadas na descrição da vaga.
+  - Gera um PDF **1 página ATS** adaptado para cada vaga aprovada, limpando sufixos geográficos/modelo do cargo e ajustando subtítulo, resumo profissional, competências e ordem de bullets conforme tags detectadas.
   - Valida automaticamente via `pypdf` se o PDF tem exatamente 1 página e preserva métricas e termos obrigatórios.
 - **Easy Apply Seguro (`easy_apply_open.js` e `run_easy_apply_finish.js`):**
   - Envia **exclusivamente `.pdf`** personalizado.
@@ -53,7 +61,7 @@ flowchart LR
 - **Hospedagem de PDFs no GitHub Releases (`upload_pdfs_release.py`):**
   - Faz upload incremental apenas dos PDFs novos e gera links diretos de download na coluna `Currículo Personalizado (PDF)` da planilha. *(Opcional: pode ser desabilitado no JSON).*
 - **Resumo Diário por E-mail (`send_report.py`):**
-  - Envia e-mail em Markdown com os contadores do dia, lista de vagas aplicadas/pendentes e link da planilha online (sem anexos pesados). *(Opcional: pode ser desabilitado no JSON).*
+  - Envia e-mail em Markdown com os contadores do dia, detalhamento **`Por origem:`** (Easy Apply, Externo Gupy, Pandapé, Sólides, Indeed etc.), lista de vagas aplicadas/pendentes e link da planilha online (sem anexos pesados). *(Opcional: pode ser desabilitado no JSON).*
 
 ---
 
@@ -101,6 +109,12 @@ Edite o arquivo `.env` na raiz do projeto:
 LINKEDIN_EMAIL=seu.email@exemplo.com
 LINKEDIN_PASSWORD=sua_senha_do_linkedin
 CHROME_BIN=
+
+# Opcionais para coleta externa complementar via API gratuita
+SERPAPI_API_KEY=
+ADZUNA_APP_ID=
+ADZUNA_APP_KEY=
+JOOBLE_API_KEY=
 ```
 
 > Nunca suba o `.env` para o Git — ele já está protegido no `.gitignore`.
@@ -115,12 +129,15 @@ Edite `config/perfil_busca.json` conforme seus dados e preferências:
 | `linkedin_auth` | `auto_login: true` e `usar_env: true` (lê do `.env`). |
 | `metricas_reais_confirmadas` | Seus números reais de impacto para garantir fidelidade nos currículos. |
 | `filtros_linkedin.localidades` | Cidades/regiões desejadas e modelos (`Presencial`, `Híbrido`, `Remoto`). |
+| `filtros_linkedin.cidades_permitidas_presencial` | Lista opcional de cidades aceitas para presencial/híbrido (vazio = qualquer cidade não restrita). |
 | `filtros_linkedin.cargos_excluidos` | Termos de cargos a ignorar sempre (por similaridade). |
+| `filtros_linkedin.excluir_senioridades` | Níveis/títulos a ignorar por fronteira de palavra (`Sênior`, `Sr`, `Gerente`, `Estágio`, etc.). |
 | `filtros_linkedin.cargos_excluidos_condicionais` | Excluir apenas certos níveis de um termo (ex.: excluir `Sênior`, aceitar `Júnior`/`Pleno`). |
 | `filtros_linkedin.tipos_contrato_excluidos` | Ex.: `["PJ", "Pessoa Jurídica"]` ou `[]` para aceitar qualquer regime. |
 | `filtros_linkedin.excluir_finais_de_semana` | `true` para descartar escala 6x1 / trabalho aos sábados ou domingos. |
 | `respostas_padrao` | Início imediato (`true`/`false`), `cidades_nao_disponiveis_presencial_hibrido` (ex.: `["Cidade X"]`) e `palavras_pausar_manual`. |
-| `frentes` | Suas áreas-alvo (1 a 4 frentes), cada uma com `nome`, `cv_pdf` (ex.: `"curriculos/CV_Nome_Frente.pdf"`), `buscas_booleanas` e `termos_busca`. |
+| `frentes` | Suas áreas-alvo (1 a 4 frentes), com `nome`, `cv_pdf`, `palavras_chave`, `buscas_booleanas` e `termos_busca`. |
+| `fontes_externas` | Configuração dos conectores externos (`gupy_portal`, `gupy_empresas`, `pandape_empresas`, `solides_portal`, `jobspy`, `serpapi_google_jobs`, `adzuna`, `jooble`). |
 | `github` | `habilitado` (`true`/`false`), `usuario`, `repo` (`usuario/repo-curriculos`) e `release_tag`. |
 | `google_sheets` | `habilitado`, `conta_google` (opcional se usar conta padrão), `titulo_planilha`, `compartilhado_com` (deixe `spreadsheet_id` vazio para o `init` criar automaticamente). |
 | `notificacao_email` | `habilitado`, `remetente` (conta do plugin Gmail), `destinatario`, `saudacao_nome` e `assunto_padrao`. |
@@ -238,6 +255,13 @@ uv run --with playwright --with pypdf --with openpyxl python3 scripts/tailor_cvs
 
 # Preparar scripts JS de coleta e Easy Apply
 python3 scripts/prepare_collector.py
+
+# Coleta externa multi-fontes (Gupy, Pandapé, Sólides, Indeed, Glassdoor e APIs)
+python3 scripts/collect_external_jobs.py --status-only
+uv run --with python-jobspy python3 scripts/collect_external_jobs.py --verify-links
+
+# Executar testes unitários
+python3 -W default -m unittest discover -s tests -v
 
 # Publicar PDFs novos no GitHub Releases
 python3 scripts/upload_pdfs_release.py

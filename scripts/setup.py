@@ -140,12 +140,21 @@ def cmd_validate(as_json: bool = False) -> int:
         "chrome_bin": common.find_chrome_bin(),
     }
 
+    import os
+
+    ext_keys = {
+        "SERPAPI_API_KEY": bool(os.environ.get("SERPAPI_API_KEY", "").strip()),
+        "ADZUNA_APP_ID+KEY": bool(os.environ.get("ADZUNA_APP_ID", "").strip() and os.environ.get("ADZUNA_APP_KEY", "").strip()),
+        "JOOBLE_API_KEY": bool(os.environ.get("JOOBLE_API_KEY", "").strip()),
+    }
+
     report = {
         "base_dir": str(common.BASE_DIR),
         "valid": len(issues) == 0,
         "issues": issues,
         "warnings": warnings,
         "tools": tools,
+        "external_api_keys": ext_keys,
     }
 
     if as_json:
@@ -157,6 +166,10 @@ def cmd_validate(as_json: bool = False) -> int:
     for name, val in tools.items():
         status = f"OK ({val})" if isinstance(val, str) else ("OK" if val else "NÃO ENCONTRADO")
         print(f"  - {name}: {status}")
+
+    print("\nChaves opcionais de conectores externos (.env):")
+    for name, present in ext_keys.items():
+        print(f"  - {name}: {'configurada' if present else 'não configurada (opcional)'}")
 
     if issues:
         print("\nErros bloqueantes:")

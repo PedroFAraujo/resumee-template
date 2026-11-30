@@ -4,17 +4,24 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import datetime as dt
 import hashlib
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
+try:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+except ImportError:
+    Workbook = None  # type: ignore[assignment]
+    Alignment = Border = Font = PatternFill = Side = get_column_letter = None  # type: ignore[assignment]
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -56,7 +63,7 @@ COLUMN_WIDTHS = {
     6: 34,   # Cargo
     7: 26,   # Localidade / Modelo
     8: 18,   # Compatibilidade (%)
-    9: 19,   # Tipo de Candidatura
+    9: 23,   # Tipo de Candidatura
     10: 25,  # Status
     11: 38,  # CV Utilizado
     12: 52,  # Currículo Personalizado (PDF)
@@ -67,12 +74,16 @@ COLUMN_WIDTHS = {
     17: 38,  # Motivo da Rejeição
 }
 
-STATUS_FILLS = {
-    "Aplicado": PatternFill(start_color="C8E6C9", end_color="C8E6C9", fill_type="solid"),
-    "Rejeitado": PatternFill(start_color="FFCDD2", end_color="FFCDD2", fill_type="solid"),
-    "Não Aplicado (Externo)": PatternFill(start_color="FFF8E1", end_color="FFF8E1", fill_type="solid"),
-    "Pendente - Ação Manual": PatternFill(start_color="FFCC80", end_color="FFCC80", fill_type="solid"),
-}
+STATUS_FILLS = (
+    {
+        "Aplicado": PatternFill(start_color="C8E6C9", end_color="C8E6C9", fill_type="solid"),
+        "Rejeitado": PatternFill(start_color="FFCDD2", end_color="FFCDD2", fill_type="solid"),
+        "Não Aplicado (Externo)": PatternFill(start_color="FFF8E1", end_color="FFF8E1", fill_type="solid"),
+        "Pendente - Ação Manual": PatternFill(start_color="FFCC80", end_color="FFCC80", fill_type="solid"),
+    }
+    if PatternFill is not None
+    else {}
+)
 
 
 def parse_date_any(raw: str) -> dt.date | None:
@@ -97,19 +108,128 @@ def date_sort_key(raw: str) -> str:
     return d.isoformat() if d else str(raw or "").strip()
 
 
+def _strip_accents_lower(text: str) -> str:
+    norm = unicodedata.normalize("NFKD", str(text or ""))
+    return norm.encode("ascii", "ignore").decode("ascii").lower()
+
+
+GENERIC_COMPANIES = {
+    "confidencial",
+    "empresa confidencial",
+    "nao informado",
+    "sigilosa",
+    "empresa sigilosa",
+    "anonima",
+    "anonimo",
+}
+
+
+def normalize_company_name(empresa: str) -> str:
+    """Normaliza nome de empresa removendo acentos e sufixos societários."""
+    emp_raw = _strip_accents_lower(empresa)
+    emp_raw = re.sub(r"\bs\s*/\s*a\b|\bs\.?\s*a\.?\b", " ", emp_raw)
+    emp_clean = re.sub(
+        r"\b(ltda|eireli|epp|me|holding|participacoes)\b",
+        " ",
+        emp_raw,
+    )
+    emp = re.sub(r"[^a-z0-9]+", " ", emp_clean).strip()
+    if not emp:
+        emp = re.sub(r"[^a-z0-9]+", " ", emp_raw).strip()
+    return emp
+
+
+def job_fingerprint(empresa: str, cargo: str) -> str:
+    """Gera chave normalizada empresa::cargo para deduplicação cross-portal."""
+    emp = normalize_company_name(empresa)
+    if not emp or emp in GENERIC_COMPANIES:
+        return ""
+
+    title_raw = _strip_accents_lower(cargo)
+    title_raw = re.sub(r"\(\s*(remoto|remote|hibrido|hybrid|presencial|on[- ]site|pcd|sp|sao paulo)\s*\)", " ", title_raw)
+    title_raw = re.sub(r"\s*[-|–—/]\s*(grande\s+sao\s+paulo|sao\s+paulo\s*/?\s*sp|sao\s+paulo|sp|remoto|hibrido|presencial|pcd)\b.*$", "", title_raw)
+    title_raw = re.sub(r"\bpcd\b", " ", title_raw)
+    title = re.sub(r"[^a-z0-9]+", " ", title_raw).strip()
+
+    if not emp or not title:
+        return ""
+    return f"{emp}::{title}"
+
+
+def _clean_tracking_url(url: str) -> str:
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    try:
+        parts = urlsplit(s)
+    except ValueError:
+        return s
+    if not parts.query:
+        return s
+    filtered = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not k.lower().startswith("utm_") and k.lower() not in ("fbclid", "gclid", "jobboardsource")
+    ]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(filtered), ""))
+
+
 def extract_job_id(url: str, fallback_company: str = "", fallback_title: str = "") -> str:
-    if url:
-        m = re.search(r"/jobs/view/(\d+)", url)
+    url_str = str(url or "").strip()
+    if url_str:
+        m = re.search(r"/jobs/view/(\d+)", url_str)
         if m:
             return m.group(1)
-        m2 = re.search(r"currentJobId=(\d+)", url)
+        m2 = re.search(r"currentJobId=(\d+)", url_str)
         if m2:
             return m2.group(1)
-        m3 = re.search(r"(\d{8,})", url)
-        if m3:
-            return m3.group(1)
-    raw = f"{url}|{fallback_company}|{fallback_title}".strip().lower()
-    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+        low = url_str.lower()
+        if "gupy.io" in low:
+            mg = re.search(r"/jobs/(\d+)", url_str)
+            if mg:
+                return f"gupy_{mg.group(1)}"
+            mg_b64 = re.search(r"/job/([A-Za-z0-9_-]+)", url_str)
+            if mg_b64:
+                token = mg_b64.group(1)
+                padded = token + ("=" * ((4 - len(token) % 4) % 4))
+                try:
+                    decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="ignore")
+                    payload = json.loads(decoded)
+                    gid = payload.get("jobId") or payload.get("id")
+                    if gid is not None and str(gid).isdigit():
+                        return f"gupy_{gid}"
+                except Exception:
+                    pass
+
+        if "indeed.com" in low:
+            mi = re.search(r"[?&]jk=([a-zA-Z0-9]+)", url_str)
+            if mi:
+                return f"indeed_{mi.group(1)}"
+
+        if "glassdoor.com" in low:
+            mgl = re.search(r"[?&](?:jl|jobListingId)=(\d+)", url_str)
+            if mgl:
+                return f"glassdoor_{mgl.group(1)}"
+
+        if "pandape.infojobs.com.br" in low:
+            mp = re.search(r"/detail/(\d+)", low)
+            if mp:
+                return f"pandape_{mp.group(1)}"
+
+        if "solides" in low:
+            ms = re.search(r"/(?:vacancies|vaga)/(\d+)", low)
+            if ms:
+                return f"solides_{ms.group(1)}"
+
+        if "linkedin.com" in low:
+            m3 = re.search(r"(\d{8,})", url_str)
+            if m3:
+                return m3.group(1)
+
+    clean_url = _clean_tracking_url(url_str)
+    raw = f"{clean_url}|{fallback_company}|{fallback_title}".strip().lower()
+    return f"ext_{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:12]}"
 
 
 def load_historico() -> dict:
@@ -254,6 +374,9 @@ def export_tables(data: dict) -> None:
     historico_rows = [r for r in rows if r.get("Status") == "Aplicado"]
     rejeitadas_rows = [r for r in rows if r.get("Status") == "Rejeitado"]
 
+    if Workbook is None:
+        raise RuntimeError("openpyxl não está instalado. Execute com: uv run --with openpyxl ...")
+
     wb = Workbook()
     styles = {
         "header_fill": PatternFill(start_color="164E78", end_color="164E78", fill_type="solid"),
@@ -284,7 +407,7 @@ def export_tables(data: dict) -> None:
     legend_items = [
         ("Verde", "Aplicado", "C8E6C9", "Candidatura concluída (via Easy Apply ou marcada na caixa 'Concluído'). Fica registrada na aba 'Histórico (Aplicadas)'."),
         ("Vermelho", "Rejeitado", "FFCDD2", "Vaga recusada/rejeitada pelo candidato (marcada na caixa 'Rejeitado'). Move para 'Histórico (Rejeitadas)' e não reaparece nas próximas buscas."),
-        ("Amarelo", "Não Aplicado (Externo)", "FFF8E1", "Portal externo (Gupy, Pandape, site da empresa etc.). Baixe o PDF na coluna 'Currículo Personalizado (PDF)', conclua no 'Link da Vaga' e marque 'Concluído' (ou 'Rejeitado' se não quiser)."),
+        ("Amarelo", "Não Aplicado (Externo)", "FFF8E1", "Portal externo (Gupy, Pandapé, Sólides, Indeed, Glassdoor, etc.). Baixe o PDF na coluna 'Currículo Personalizado (PDF)', conclua no 'Link da Vaga' e marque 'Concluído' (ou 'Rejeitado' se não quiser)."),
         ("Laranja", "Pendente - Ação Manual", "FFCC80", "Easy Apply pausado por pergunta específica (ex.: pretensão salarial ou viagem). Conclua pelo 'Link da Vaga' e marque 'Concluído' (ou 'Rejeitado' se não quiser)."),
     ]
 
@@ -343,7 +466,19 @@ def cmd_upsert(json_input: str) -> None:
     items = payload if isinstance(payload, list) else [payload]
 
     data = load_historico()
-    added, updated = 0, 0
+    today = dt.date.today()
+    active_fps: set[str] = set()
+    for existing in data["vagas"].values():
+        fp_ex = job_fingerprint(existing.get("Nome da Empresa", ""), existing.get("Cargo", ""))
+        if not fp_ex:
+            continue
+        st_ex = existing.get("Status", "")
+        d_ex = parse_date_any(existing.get("Data", ""))
+        is_recent = d_ex is not None and (today - d_ex).days <= 30
+        if st_ex in ("Aplicado", "Rejeitado") or is_recent:
+            active_fps.add(fp_ex)
+
+    added, updated, skipped_duplicates = 0, 0, 0
     for item in items:
         job_id, row = normalize_row(item)
         if job_id in data["vagas"]:
@@ -353,7 +488,13 @@ def cmd_upsert(json_input: str) -> None:
             if not row["Motivo da Rejeição"]:
                 row["Motivo da Rejeição"] = data["vagas"][job_id].get("Motivo da Rejeição", "")
         else:
+            fp = job_fingerprint(row["Nome da Empresa"], row["Cargo"])
+            if fp and fp in active_fps:
+                skipped_duplicates += 1
+                continue
             added += 1
+            if fp:
+                active_fps.add(fp)
         data["vagas"][job_id] = row
 
     save_historico(data)
@@ -363,6 +504,7 @@ def cmd_upsert(json_input: str) -> None:
             {
                 "added": added,
                 "updated": updated,
+                "skipped_duplicates": skipped_duplicates,
                 "total": len(data["vagas"]),
                 "xlsx": str(XLSX_PATH),
                 "csv": str(CSV_PATH),

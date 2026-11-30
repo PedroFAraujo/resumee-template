@@ -1,38 +1,45 @@
-# Playbook Rápido — Playwright LinkedIn
+# Playbook Rápido — Coleta Multi-Fontes + Playwright LinkedIn
 
-Guia de seletores, URLs e fluxo otimizado para executar a rotina de busca e candidatura em poucos turnos usando Playwright MCP (coleta paralela em múltiplas abas no mesmo navegador Chrome).
+Guia de seletores, URLs, conectores externos e fluxo otimizado para executar a rotina de busca e candidatura em poucos turnos usando **coleta externa multi-fontes** + **Playwright MCP** (coleta paralela em múltiplas abas no mesmo navegador Chrome).
 
 > Todos os caminhos abaixo são relativos à raiz do projeto (`{{PROJECT_DIR}}` ou diretório atual de trabalho).
 
 ## 0. Pré-requisito de Upload de PDF e Output
 - Em `~/.gemini/config/mcp_config.json`, o servidor `playwright` deve apontar `--output-dir <CAMINHO_DO_PROJETO>/.playwright-mcp` e incluir `--allow-unrestricted-file-access`.
 
-## 1. Sincronização Inicial + Coleta Rápida em Lote (Abas Paralelas)
-1. Importar para a base local (`planilhas/historico_vagas.json`) as vagas que o usuário concluiu ou rejeitou no Google Sheets (exportando os motivos para `config/rejeicoes_feedback.json`) e gerar o coletor atualizado (`run_collector.js` e `run_easy_apply_finish.js`):
+## 1. Sincronização Inicial + Coleta Externa + Coleta LinkedIn em Lote
+1. Importar para a base local (`planilhas/historico_vagas.json`) as vagas que o usuário concluiu ou rejeitou no Google Sheets (exportando os motivos para `config/rejeicoes_feedback.json`), preparar o coletor LinkedIn e rodar o coletor externo multi-fontes (`Gupy`, `Pandapé`, `Sólides`, `Indeed`, `Glassdoor`, `Google Jobs`, `Adzuna`, `Jooble`) em paralelo:
    ```bash
    uv run --with openpyxl python3 scripts/gsheets_sync.py pull
    python3 scripts/prepare_collector.py
+   uv run --with python-jobspy python3 scripts/collect_external_jobs.py --verify-links
    ```
-   O script calcula automaticamente a janela dinâmica (`>= 36h`, expandindo até 7 dias conforme a última data em `planilhas/historico_vagas.json`) e injeta `job_id`s já vistos, exclusões configuradas, cidades restritas e tipos de contrato excluídos.
+   - Caso não utilize `uv` / `python-jobspy`, execute `python3 scripts/collect_external_jobs.py --verify-links` (os conectores sem dependência/chave opcional são ignorados sem erro).
+   - `prepare_collector.py` calcula automaticamente a janela dinâmica (`>= 36h`, expandindo até 7 dias conforme a última data em `planilhas/historico_vagas.json`) e injeta `seenIds`, `seenFingerprints`, exclusões configuradas (`cargos_excluidos`, `excluir_senioridades`, `excluir_temporario`, `excluir_exclusiva_pcd`, `cargos_excluidos_condicionais`), cidades/regiões restritas e tipos de contrato excluídos.
+   - `collect_external_jobs.py --verify-links` grava as vagas aprovadas em `.playwright-mcp/external_jobs.json`, já deduplicadas contra `historico_vagas.json` e entre portais (por `job_id` e `job_fingerprint`), e remove links encerrados (incl. silent-200 da Gupy).
 2. Executar no Playwright MCP em 1 chamada:
    `browser_run_code_unsafe` com `filename: ".playwright-mcp/run_collector.js"`.
-   - O script abre até `filtros_linkedin.max_abas_paralelas` abas simultâneas dentro do mesmo Chrome (padrão: 3), descarta na hora `job_id`s já presentes no histórico, cargos excluídos, cards com `Candidatou-se` e cidades restritas em `respostas_padrao.cidades_nao_disponiveis_presencial_hibrido` (quando não-remotas).
+   - O script abre até `filtros_linkedin.max_abas_paralelas` abas simultâneas dentro do mesmo Chrome (padrão: 3), descarta na hora `job_id`s e `seenFingerprints` já presentes no histórico, cargos excluídos, cards com `Candidatou-se` e cidades restritas em `respostas_padrao.cidades_nao_disponiveis_presencial_hibrido` / `regioes_evitar_presencial` (quando não-remotas).
    - Para evitar timeout em dias acumulados, ele respeita orçamento de tempo e inspeciona lotes limitados por chamada. Se retornar `pendingOverflow` não vazio, salve o array em `/tmp/overflow.json`, rode `python3 scripts/prepare_collector.py --candidates-json /tmp/overflow.json` e execute `.playwright-mcp/run_collector.js` novamente até zerar.
    - **Fallback**: se `stats.cardsSeen === 0` (mudança de DOM do LinkedIn), navegar manualmente pelas URLs geradas usando `browser_navigate` + `browser_snapshot`.
 
 ## 2. Login Automático (se `loggedIn === false`)
-1. Obter credenciais de `.env` (`LINKEDIN_EMAIL` / `LINKEDIN_PASSWORD`) ou `config/perfil_busca.json -> linkedin_auth` (apenas se `auto_login === true` e houver credenciais configuradas).
+1. Obter credenciais de `.env` (`LINKEDIN_EMAIL` / `LINKEDIN_PASSWORD` ou nomes configurados em `linkedin_auth.env_email` / `env_senha`) ou fallback em `config/perfil_busca.json -> linkedin_auth`.
 2. Navegar para `https://www.linkedin.com/login`.
 3. Preencher `#username` e `#password` e clicar em `button[type="submit"]`.
 4. **Se pedir 2FA/código de verificação ou exibir CAPTCHA**, parar imediatamente sem tentar contornar e avisar o usuário.
 5. Caso contrário, reexecutar `.playwright-mcp/run_collector.js`.
 
-## 3. Triagem + Pré-geração dos PDFs Personalizados (ANTES de Aplicar)
-1. Filtrar o JSON retornado pelo coletor conforme `config/perfil_busca.json`:
-   - Descartar se `is_pj === true` (quando PJ estiver em `tipos_contrato_excluidos`), se `contrato_excluido` não estiver vazio, se `exige_fim_de_semana === true` (quando `excluir_finais_de_semana === true`), se `cidade_restrita_presencial === true`, ou se o cargo/escopo for similar a `cargos_excluidos` / `cargos_excluidos_condicionais`.
-   - Ler `config/rejeicoes_feedback.json` e **descartar/não aplicar** em vagas similares às rejeitadas anteriormente pelo usuário (considerando cargo, escopo, localidade, faixa salarial, setor, empresa ou requisito citado em `motivo_rejeicao`).
+## 3. Triagem Unificada + Pré-geração dos PDFs Personalizados (ANTES de Aplicar)
+1. Unir os candidatos retornados pelo coletor do LinkedIn e por `.playwright-mcp/external_jobs.json` (`data_coleta`), removendo eventuais duplicatas por `job_id` ou `empresa::cargo` (`tracker.job_fingerprint()`).
+2. Filtrar conforme `config/perfil_busca.json`:
+   - Descartar se `is_pj === true` (quando PJ estiver em `tipos_contrato_excluidos`), se `contrato_excluido` não estiver vazio, se `is_temporary === true` (quando `excluir_temporario === true`), se `exige_fim_de_semana === true` (quando `excluir_finais_de_semana === true`), se `cidade_restrita_presencial === true`, ou se o cargo/escopo for similar a `cargos_excluidos` / `excluir_senioridades` / `cargos_excluidos_condicionais`.
+   - Checar `alerta_triagem` e `link_status` nas vagas externas (quando `alerta_triagem` apontar descrição ausente, empresa rejeitada anteriormente ou bairro evitado, validar no link antes de aprovar).
+   - Ler `config/rejeicoes_feedback.json` e **descartar/não aplicar** em vagas similares às rejeitadas anteriormente pelo usuário.
    - Pontuar compatibilidade (`>= filtros_linkedin.compatibilidade_minima_easy_apply`, padrão `70%`).
-2. Gravar as vagas aprovadas em JSON temporário (inicialmente com `Status = "Pendente - Ação Manual"` para Easy Apply e `"Não Aplicado (Externo)"` para Externas) e rodar:
+   - Preservar `Tipo de Candidatura` (`Easy Apply`, `Externo (Gupy)`, `Externo (Pandapé)`, `Externo (Sólides)`, `Externo (Indeed)`, `Externo (Glassdoor)`, etc.).
+   - **Regra de Data:** preencher `Data` com `data_coleta` (hoje `YYYY-MM-DD`, nunca `data_publicacao`) para garantir ordenação e inclusão correta no resumo diário.
+3. Gravar as vagas aprovadas em JSON temporário (inicialmente com `Status = "Pendente - Ação Manual"` para Easy Apply e `"Não Aplicado (Externo)"` para Externas) e rodar:
    ```bash
    uv run --with openpyxl python3 scripts/tracker.py upsert --json <arquivo_tmp.json>
    uv run --with playwright --with pypdf --with openpyxl python3 scripts/tailor_cvs.py --missing
@@ -63,7 +70,7 @@ Para cada vaga `Easy Apply` aprovada (com PDF personalizado já gerado e sem res
    python3 scripts/upload_pdfs_release.py
    uv run --with openpyxl python3 scripts/gsheets_sync.py push
    ```
-3. Enviar o resumo formatado e o link da planilha online do Google Sheets por e-mail (se `notificacao_email.habilitado=true`):
+3. Enviar o resumo formatado (incluindo contadores `Por origem:`) e o link da planilha online do Google Sheets por e-mail (se `notificacao_email.habilitado=true`):
    ```bash
    python3 scripts/send_report.py
    ```

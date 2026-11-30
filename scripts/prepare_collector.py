@@ -15,6 +15,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import common  # noqa: E402
+import tracker  # noqa: E402
 
 DEFAULT_OUT = common.PLAYWRIGHT_DIR / "run_collector.js"
 DEFAULT_FINISH_OUT = common.PLAYWRIGHT_DIR / "run_easy_apply_finish.js"
@@ -85,9 +86,27 @@ def build_searches(perfil: dict, hours: int | None = None) -> list[dict]:
 JS_TEMPLATE = r"""async (page) => {
   const INPUT = __INPUT_JSON__;
   const seenSet = new Set(INPUT.seenIds);
+  const seenFpSet = new Set(INPUT.seenFingerprints || []);
   const norm = (s) => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
   const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const GENERIC_COMPANIES = new Set(['confidencial', 'empresa confidencial', 'nao informado', 'sigilosa', 'empresa sigilosa', 'anonima', 'anonimo']);
+  const jobFingerprint = (company, title) => {
+    const empRaw = norm(company).replace(/\bs\s*\/\s*a\b|\bs\.?\s*a\.?\b/g, ' ');
+    const empClean = empRaw.replace(/\b(ltda|eireli|epp|me|holding|participacoes)\b/g, ' ');
+    const emp = empClean.replace(/[^a-z0-9]+/g, ' ').trim() || empRaw.replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!emp || GENERIC_COMPANIES.has(emp)) return '';
+    const tRaw = norm(title)
+      .replace(/\(\s*(remoto|remote|hibrido|hybrid|presencial|on[- ]site|pcd|sp|sao paulo)\s*\)/g, ' ')
+      .replace(/\s*[-|–—/]\s*(grande\s+sao\s+paulo|sao\s+paulo\s*\/?\s*sp|sao\s+paulo|sp|remoto|hibrido|presencial|pcd)\b.*$/, '')
+      .replace(/\bpcd\b/g, ' ');
+    const t = tRaw.replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!emp || !t) return '';
+    return `${emp}::${t}`;
+  };
   const excludedTerms = (INPUT.excludedTerms || []).map(norm).filter(Boolean);
+  const excludedSeniorities = (INPUT.excludedSeniorities || []).map(norm).filter(Boolean);
+  const excludeTemporary = INPUT.excludeTemporary !== false;
+  const excludeExclusivePcd = Boolean(INPUT.excludeExclusivePcd);
   const conditionalExclusions = (INPUT.conditionalExclusions || []).map(rule => ({
     term: norm(rule.termo),
     levels: (rule.excluir_niveis || []).map(norm).filter(Boolean),
@@ -109,9 +128,19 @@ JS_TEMPLATE = r"""async (page) => {
   const isExcludedTitle = (title) => {
     const t = norm(title);
     if (excludedTerms.some(term => t.includes(term))) return true;
-    return conditionalExclusions.some(rule =>
+    if (conditionalExclusions.some(rule =>
       t.includes(rule.term) && rule.levels.some(lvl => t.includes(lvl))
-    );
+    )) return true;
+    for (const s of excludedSeniorities) {
+      if (s === 'sr' || s === 'senior') {
+        if (/\b(?:sr\.?|senior)\b/.test(t)) return true;
+      } else if (new RegExp(`\\b${escapeRe(s)}\\b`).test(t)) {
+        return true;
+      }
+    }
+    if (excludeExclusivePcd && /(?:exclusiv[oa]\s*(?:para\s*)?pcd|afirmativa\s+(?:para\s+)?pessoas?\s+com\s+deficiencia|afirmativa\s+pcd|\(\s*pcd\s*\)|[-|–—]\s*pcd\b|\bpcd\s*$)/.test(t)) return true;
+    if (excludeTemporary && /\btemporari[oa]\b/.test(t)) return true;
+    return false;
   };
 
   // Verificar sessão em aba limpa para evitar conflito com navegações anteriores
@@ -149,7 +178,7 @@ JS_TEMPLATE = r"""async (page) => {
   }
 
   const collectedMap = new Map();
-  const stats = { searchesRun: 0, cardsSeen: 0, skippedSeen: 0, skippedExcluded: 0, skippedCardPreFilter: 0, inspected: 0, overflowCount: 0, errors: [] };
+  const stats = { searchesRun: 0, cardsSeen: 0, skippedSeen: 0, skippedDuplicateFp: 0, skippedExcluded: 0, skippedCardPreFilter: 0, inspected: 0, overflowCount: 0, errors: [] };
   const startedAt = Date.now();
   const TIME_BUDGET_MS = 125000;
 
@@ -209,20 +238,27 @@ JS_TEMPLATE = r"""async (page) => {
           stats.skippedExcluded++;
           continue;
         }
+        const fp = jobFingerprint(detail.company, cargo);
+        if (fp && seenFpSet.has(fp)) {
+          stats.skippedDuplicateFp++;
+          continue;
+        }
+        if (fp) seenFpSet.add(fp);
         const descNorm = norm(`${cargo} ${detail.desc}`);
 
         let pjTrecho = '';
         let isPJ = false;
         if (excludePJ) {
-          const pjMatch = descNorm.match(/(?:regime|modelo|tipo\s+de\s+contrato|contratacao|vaga)[:\s-]*(?:de\s*)?(?:pj|pessoa\s+juridica)\b|\bpessoa\s+juridica\b|\(pj\)|\bpj\b/);
+          const pjMatch = descNorm.match(/(?:regime|modelo|tipo\s+de\s+contrato|contratacao|vaga)[:\s-]*(?:de\s*)?(?:pj|pessoa\s+juridica)\b|\bpessoa\s+juridica\b|\(pj\)|\bpj\b|\bautonom[oa]\b|100%\s*comissionad[oa]/);
           if (pjMatch && pjMatch.index !== undefined) {
             const idx = pjMatch.index;
             pjTrecho = descNorm.slice(Math.max(0, idx - 35), Math.min(descNorm.length, idx + 65));
-            const negatedOrVendor = /nao\s*(?:e\s*|aceitamos\s*|sera\s*)?(?:pj|pessoa\s+juridica)|fornecedor(?:es)?\s*(?:pj|pessoa\s+juridica)|parceiros?\s*(?:pj|pessoa\s+juridica)|clt\b.*nao\s*(?:pj|pessoa\s+juridica)/.test(pjTrecho);
-            const strongPJ = /(?:regime|modelo|tipo\s+de\s+contrato|contratacao|vaga)[:\s-]*(?:de\s*)?(?:pj|pessoa\s+juridica)|\(pj\)|(?:pj|pessoa\s+juridica)\s*(?:ou|\/)\s*clt|clt\s*(?:ou|\/)\s*(?:pj|pessoa\s+juridica)/.test(pjTrecho);
+            const negatedOrVendor = /nao\s*(?:e\s*|aceitamos\s*|sera\s*)?(?:pj|pessoa\s+juridica|autonom[oa])|fornecedor(?:es)?\s*(?:pj|pessoa\s+juridica)|parceiros?\s*(?:pj|pessoa\s+juridica)|clt\b.*nao\s*(?:pj|pessoa\s+juridica)/.test(pjTrecho);
+            const strongPJ = /(?:regime|modelo|tipo\s+de\s+contrato|contratacao|vaga)[:\s-]*(?:de\s*)?(?:pj|pessoa\s+juridica)|\(pj\)|(?:pj|pessoa\s+juridica)\s*(?:ou|\/)\s*clt|clt\s*(?:ou|\/)\s*(?:pj|pessoa\s+juridica)|\bautonom[oa]\b|100%\s*comissionad[oa]/.test(pjTrecho);
             isPJ = !negatedOrVendor && (strongPJ || !/\bclt\b/.test(pjTrecho));
           }
         }
+        const isTemporary = excludeTemporary && /\btemporari[oa]\b|contrato\s+temporario|vaga\s+temporaria|prazo\s+determinado/.test(descNorm) && !/\bnao\s+(?:e|sera)\s+temporari/.test(descNorm);
         const contratoExcluidoMatch = otherExcludedContracts.find(ct =>
           new RegExp(`(?:regime|contrato|vaga|modelo)[:\\s-]*${escapeRe(ct)}|\\b${escapeRe(ct)}\\b`).test(descNorm)
         ) || '';
@@ -280,6 +316,7 @@ JS_TEMPLATE = r"""async (page) => {
           closed: detail.closed,
           is_pj: isPJ,
           pj_trecho: pjTrecho,
+          is_temporary: isTemporary,
           contrato_excluido: contratoExcluidoMatch,
           exige_fim_de_semana: exigeFimDeSemana,
           fim_de_semana_trecho: fimDeSemanaTrecho,
@@ -533,10 +570,29 @@ def main() -> None:
     filtros = perfil.get("filtros_linkedin", {})
     respostas = perfil.get("respostas_padrao", {})
 
-    seen_ids = list(historico.get("vagas", {}).keys())
+    vagas_map = historico.get("vagas", {})
+    seen_ids = list(vagas_map.keys())
+    seen_fps = sorted(
+        {
+            fp
+            for v in vagas_map.values()
+            for fp in [tracker.job_fingerprint(v.get("Nome da Empresa", ""), v.get("Cargo", ""))]
+            if fp
+        }
+    )
     excluded_terms = filtros.get("cargos_excluidos", [])
+    excluded_seniorities = filtros.get("excluir_senioridades", [])
+    exclude_temporary = bool(filtros.get("excluir_temporario", True))
+    exclude_exclusive_pcd = bool(filtros.get("excluir_exclusiva_pcd", False))
     conditional_exclusions = filtros.get("cargos_excluidos_condicionais", [])
-    restricted_cities = respostas.get("cidades_nao_disponiveis_presencial_hibrido", [])
+    restricted_cities = list(
+        dict.fromkeys(
+            [
+                *(respostas.get("cidades_nao_disponiveis_presencial_hibrido", []) or []),
+                *(filtros.get("regioes_evitar_presencial", []) or []),
+            ]
+        )
+    )
     excluded_contracts = filtros.get("tipos_contrato_excluidos", [])
     exclude_weekends = bool(filtros.get("excluir_finais_de_semana", True))
     max_tabs = int(filtros.get("max_abas_paralelas") or 3)
@@ -547,7 +603,11 @@ def main() -> None:
 
     payload = {
         "seenIds": seen_ids,
+        "seenFingerprints": seen_fps,
         "excludedTerms": excluded_terms,
+        "excludedSeniorities": excluded_seniorities,
+        "excludeTemporary": exclude_temporary,
+        "excludeExclusivePcd": exclude_exclusive_pcd,
         "conditionalExclusions": conditional_exclusions,
         "restrictedCities": restricted_cities,
         "excludedContractTypes": excluded_contracts,

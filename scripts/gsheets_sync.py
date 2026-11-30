@@ -24,7 +24,7 @@ TAB_HISTORICO = "Histórico (Aplicadas)"
 TAB_REJEITADAS = "Histórico (Rejeitadas)"
 TAB_LEGENDA = "Legenda"
 
-COL_WIDTHS_PX = [95, 95, 95, 130, 190, 250, 190, 125, 135, 180, 260, 320, 380, 290, 250, 260, 280]
+COL_WIDTHS_PX = [95, 95, 95, 130, 190, 250, 190, 125, 165, 180, 260, 320, 380, 290, 250, 260, 280]
 
 
 def _hex_to_rgb(hex_str: str) -> dict[str, float]:
@@ -196,7 +196,7 @@ def _build_legend_rows() -> list[dict]:
     items = [
         ("Verde", "Aplicado", "C8E6C9", "Candidatura concluída (via Easy Apply ou marcada na caixa 'Concluído'). Fica na aba 'Histórico (Aplicadas)'."),
         ("Vermelho", "Rejeitado", "FFCDD2", "Vaga recusada pelo candidato (marcada na caixa 'Rejeitado'). Fica na aba 'Histórico (Rejeitadas)' e não volta como pendente."),
-        ("Amarelo", "Não Aplicado (Externo)", "FFF8E1", "Portal externo (Gupy, Pandape, site da empresa etc.). Baixe o PDF, conclua no 'Link da Vaga' e marque 'Concluído' (ou 'Rejeitado' se não quiser)."),
+        ("Amarelo", "Não Aplicado (Externo)", "FFF8E1", "Portal externo (Gupy, Pandapé, Sólides, Indeed, Glassdoor, etc.). Baixe o PDF, conclua no 'Link da Vaga' e marque 'Concluído' (ou 'Rejeitado' se não quiser)."),
         ("Laranja", "Pendente - Ação Manual", "FFCC80", "Easy Apply pausado por pergunta específica (ex.: pretensão salarial ou viagem). Conclua pelo 'Link da Vaga' e marque 'Concluído' (ou 'Rejeitado' se não quiser)."),
     ]
     for cor, st, bg, desc in items:
@@ -310,6 +310,11 @@ def pull_updates(spreadsheet_id: str, account: str) -> dict:
 
     data = tracker.load_historico()
     vagas = data.get("vagas", {})
+    by_link = {
+        str(v.get("Link da Vaga") or "").strip(): jid
+        for jid, v in vagas.items()
+        if str(v.get("Link da Vaga") or "").strip()
+    }
     updated_applied = 0
     updated_rejected = 0
     updated_reasons = 0
@@ -338,6 +343,8 @@ def pull_updates(spreadsheet_id: str, account: str) -> dict:
             if not link and not empresa:
                 continue
             jid = tracker.extract_job_id(link, empresa, cargo)
+            if jid not in vagas and link in by_link:
+                jid = by_link[link]
             if jid not in vagas:
                 continue
 

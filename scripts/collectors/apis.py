@@ -1,0 +1,296 @@
+"""Coletores baseados em APIs gratuitas com chave em .env (SerpApi Google Jobs, Adzuna, Jooble)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import os
+import re
+from typing import Any
+from urllib.parse import urlencode
+
+from . import common
+from .filters import (
+    _evaluate_location,
+    _get_allowed_cities,
+    _get_allowed_neighborhoods,
+    _get_restricted_regions,
+)
+
+
+def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]]:
+    cfg = perfil.get("fontes_externas", {}).get("serpapi_google_jobs", {})
+    if not cfg.get("habilitado", True):
+        stats["connectors"]["serpapi"] = {"status": "disabled", "raw": 0}
+        return []
+    env_var = cfg.get("env_var", "SERPAPI_API_KEY")
+    api_key = os.environ.get(env_var, "").strip()
+    if not api_key:
+        stats["connectors"]["serpapi"] = {"status": "skipped_missing_key", "env_var": env_var, "raw": 0}
+        return []
+
+    chips = "date_posted:today" if hours <= 36 else ("date_posted:3days" if hours <= 72 else "date_posted:week")
+    loc_cfg = str(cfg.get("localidade") or "Sao Paulo, State of Sao Paulo, Brazil").strip()
+    allowed_cities = _get_allowed_cities(perfil)
+    allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
+    restricted_regions = _get_restricted_regions(perfil)
+    raw_items: list[dict[str, Any]] = []
+    errors: list[str] = []
+    query_runs = 0
+
+    for qitem in cfg.get("queries", []):
+        termo = str(qitem.get("termo") or "").strip()
+        frente = str(qitem.get("frente") or "")
+        if not termo:
+            continue
+
+        runs = [(termo, loc_cfg, False)]
+        if qitem.get("incluir_remoto"):
+            runs.append((f"{termo} remoto", "Brazil", True))
+
+        for q_str, loc_param, force_remote in runs:
+            query_runs += 1
+            params = urlencode({
+                "engine": "google_jobs",
+                "q": q_str,
+                "location": loc_param,
+                "hl": "pt",
+                "gl": "br",
+                "chips": chips,
+                "api_key": api_key,
+            })
+            try:
+                payload = json.loads(common._fetch_text(f"https://serpapi.com/search.json?{params}", timeout=20))
+                for job in payload.get("jobs_results", []) or []:
+                    title = str(job.get("title") or "").strip()
+                    if not title:
+                        continue
+                    company = str(job.get("company_name") or "").strip() or "Não informado"
+                    loc_val = str(job.get("location") or "").strip()
+                    desc_str = str(job.get("description") or "")
+                    ext = job.get("detected_extensions") or {}
+                    is_rem = bool(ext.get("work_from_home")) or (
+                        force_remote
+                        and bool(
+                            re.search(
+                                r"\bremoto\b|\bremote\b|home office|teletrabalho",
+                                common.norm_text(f"{title} {loc_val} {desc_str[:300]}"),
+                            )
+                        )
+                    )
+                    wfh = "remote" if is_rem else ""
+                    allowed_loc, restrita, loc_label = _evaluate_location(
+                        loc_val,
+                        wfh,
+                        is_remote_flag=is_rem,
+                        allowed_cities=allowed_cities,
+                        allowed_neighborhoods=allowed_neighborhoods,
+                        restricted_regions=restricted_regions,
+                    )
+                    apply_opts = job.get("apply_options") or []
+                    link = (apply_opts[0].get("link") if apply_opts and isinstance(apply_opts[0], dict) else "") or job.get("share_link") or ""
+                    via = str(job.get("via") or "").replace("via ", "").strip()
+                    tipo = common._infer_portal_from_url(link, via or "Google Jobs")
+                    cand = common._normalize_candidate(
+                        fonte="serpapi",
+                        tipo_candidatura=tipo,
+                        frente=frente,
+                        cargo=title,
+                        empresa=company,
+                        localidade_modelo=loc_label,
+                        data_publicacao=dt.date.today().isoformat(),
+                        link_vaga=link,
+                        descricao=desc_str,
+                    )
+                    cand["_loc_allowed"] = allowed_loc
+                    cand["_loc_restrita"] = restrita
+                    raw_items.append(cand)
+            except Exception as exc:
+                errors.append(f"{q_str} ({loc_param}): {exc}")
+
+    stats["connectors"]["serpapi"] = {
+        "status": "ok" if not errors or raw_items else "error",
+        "queries": query_runs,
+        "raw": len(raw_items),
+        "errors": errors[:5],
+    }
+    return raw_items
+
+
+def collect_adzuna(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]]:
+    cfg = perfil.get("fontes_externas", {}).get("adzuna", {})
+    if not cfg.get("habilitado", True):
+        stats["connectors"]["adzuna"] = {"status": "disabled", "raw": 0}
+        return []
+    app_id = os.environ.get("ADZUNA_APP_ID", "").strip()
+    app_key = os.environ.get("ADZUNA_APP_KEY", "").strip()
+    if not app_id or not app_key:
+        stats["connectors"]["adzuna"] = {"status": "skipped_missing_key", "env_vars": ["ADZUNA_APP_ID", "ADZUNA_APP_KEY"], "raw": 0}
+        return []
+
+    max_days = max(1, math.ceil(hours / 24))
+    loc_cfg = str(cfg.get("localidade") or "São Paulo").strip()
+    country = str(cfg.get("pais") or "br").strip().lower()
+    allowed_cities = _get_allowed_cities(perfil)
+    allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
+    restricted_regions = _get_restricted_regions(perfil)
+    raw_items: list[dict[str, Any]] = []
+    errors: list[str] = []
+    query_runs = 0
+
+    for qitem in cfg.get("queries", []):
+        termo = str(qitem.get("termo") or "").strip()
+        frente = str(qitem.get("frente") or "")
+        if not termo:
+            continue
+
+        runs: list[tuple[str, str | None, bool]] = [(termo, loc_cfg or None, False)]
+        if qitem.get("incluir_remoto"):
+            runs.append((f"{termo} remoto", None, True))
+
+        for what_q, where_q, force_remote in runs:
+            query_runs += 1
+            param_dict: dict[str, Any] = {
+                "app_id": app_id,
+                "app_key": app_key,
+                "results_per_page": 25,
+                "what": what_q,
+                "max_days_old": max_days,
+                "content-type": "application/json",
+            }
+            if where_q:
+                param_dict["where"] = where_q
+            params = urlencode(param_dict)
+            try:
+                payload = json.loads(common._fetch_text(f"https://api.adzuna.com/v1/api/jobs/{country}/search/1?{params}", timeout=18))
+                for job in payload.get("results", []) or []:
+                    title = common.clean_html(str(job.get("title") or ""), max_len=200)
+                    if not title:
+                        continue
+                    comp_obj = job.get("company") or {}
+                    company = str(comp_obj.get("display_name") or "").strip() or "Não informado"
+                    loc_obj = job.get("location") or {}
+                    loc_val = str(loc_obj.get("display_name") or "").strip()
+                    desc = str(job.get("description") or "")
+                    is_rem = force_remote and bool(
+                        re.search(r"\bremoto\b|\bremote\b|home office", common.norm_text(f"{title} {loc_val} {desc[:300]}"))
+                    )
+                    allowed_loc, restrita, loc_label = _evaluate_location(
+                        loc_val,
+                        is_remote_flag=is_rem,
+                        allowed_cities=allowed_cities,
+                        allowed_neighborhoods=allowed_neighborhoods,
+                        restricted_regions=restricted_regions,
+                    )
+                    link = str(job.get("redirect_url") or "").strip()
+                    pub = str(job.get("created") or "")
+                    cand = common._normalize_candidate(
+                        fonte="adzuna",
+                        tipo_candidatura=common._infer_portal_from_url(link, "Adzuna"),
+                        frente=frente,
+                        cargo=title,
+                        empresa=company,
+                        localidade_modelo=loc_label,
+                        data_publicacao=common._format_pub_date(pub),
+                        link_vaga=link,
+                        descricao=desc,
+                    )
+                    cand["_loc_allowed"] = allowed_loc
+                    cand["_loc_restrita"] = restrita
+                    raw_items.append(cand)
+            except Exception as exc:
+                errors.append(f"{what_q}: {exc}")
+
+    stats["connectors"]["adzuna"] = {
+        "status": "ok" if not errors or raw_items else "error",
+        "queries": query_runs,
+        "raw": len(raw_items),
+        "errors": errors[:5],
+    }
+    return raw_items
+
+
+def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]]:
+    cfg = perfil.get("fontes_externas", {}).get("jooble", {})
+    if not cfg.get("habilitado", True):
+        stats["connectors"]["jooble"] = {"status": "disabled", "raw": 0}
+        return []
+    env_var = cfg.get("env_var", "JOOBLE_API_KEY")
+    api_key = os.environ.get(env_var, "").strip()
+    if not api_key:
+        stats["connectors"]["jooble"] = {"status": "skipped_missing_key", "env_var": env_var, "raw": 0}
+        return []
+
+    loc_cfg = str(cfg.get("localidade") or "São Paulo").strip()
+    allowed_cities = _get_allowed_cities(perfil)
+    allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
+    restricted_regions = _get_restricted_regions(perfil)
+    raw_items: list[dict[str, Any]] = []
+    errors: list[str] = []
+    query_runs = 0
+
+    for qitem in cfg.get("queries", []):
+        termo = str(qitem.get("termo") or "").strip()
+        frente = str(qitem.get("frente") or "")
+        if not termo:
+            continue
+
+        runs = [(termo, loc_cfg, False)]
+        if qitem.get("incluir_remoto"):
+            runs.append((f"{termo} remoto", "Brasil", True))
+
+        for kw_q, loc_q, force_remote in runs:
+            query_runs += 1
+            try:
+                payload = common._post_json(
+                    f"https://br.jooble.org/api/{api_key}",
+                    {"keywords": kw_q, "location": loc_q, "page": 1},
+                    timeout=18,
+                )
+                for job in payload.get("jobs", []) or []:
+                    title = common.clean_html(str(job.get("title") or ""), max_len=200)
+                    if not title:
+                        continue
+                    pub = job.get("updated")
+                    if pub and not common._within_window(str(pub), hours):
+                        continue
+                    company = str(job.get("company") or "").strip() or "Não informado"
+                    loc_val = str(job.get("location") or "").strip()
+                    snippet = str(job.get("snippet") or "")
+                    is_rem = force_remote and bool(
+                        re.search(r"\bremoto\b|\bremote\b|home office", common.norm_text(f"{title} {loc_val} {snippet[:300]}"))
+                    )
+                    allowed_loc, restrita, loc_label = _evaluate_location(
+                        loc_val,
+                        is_remote_flag=is_rem,
+                        allowed_cities=allowed_cities,
+                        allowed_neighborhoods=allowed_neighborhoods,
+                        restricted_regions=restricted_regions,
+                    )
+                    link = str(job.get("link") or "").strip()
+                    source_name = str(job.get("source") or "Jooble").strip()
+                    cand = common._normalize_candidate(
+                        fonte="jooble",
+                        tipo_candidatura=common._infer_portal_from_url(link, source_name),
+                        frente=frente,
+                        cargo=title,
+                        empresa=company,
+                        localidade_modelo=loc_label,
+                        data_publicacao=common._format_pub_date(str(pub or "")),
+                        link_vaga=link,
+                        descricao=snippet,
+                    )
+                    cand["_loc_allowed"] = allowed_loc
+                    cand["_loc_restrita"] = restrita
+                    raw_items.append(cand)
+            except Exception as exc:
+                errors.append(f"{kw_q}: {exc}")
+
+    stats["connectors"]["jooble"] = {
+        "status": "ok" if not errors or raw_items else "error",
+        "queries": query_runs,
+        "raw": len(raw_items),
+        "errors": errors[:5],
+    }
+    return raw_items

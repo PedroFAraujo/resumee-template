@@ -27,7 +27,7 @@ def build_markdown(vagas_dia: list[dict], date_br: str, greeting_name: str, shee
     lines = [
         f"Olá {greeting_name},",
         "",
-        f"Segue a atualização das vagas do LinkedIn referente a **{date_br}**.",
+        f"Segue a atualização das vagas (LinkedIn e portais externos) referente a **{date_br}**.",
         "",
     ]
     if sheet_url:
@@ -48,8 +48,15 @@ def build_markdown(vagas_dia: list[dict], date_br: str, greeting_name: str, shee
         f"- **Externas:** {len(externas)}",
         f"- **Pendentes - Ação Manual:** {len(pendentes)}",
         f"- **Total:** {len(vagas_dia)}",
-        "",
     ])
+    if vagas_dia:
+        by_origin: dict[str, int] = {}
+        for v in vagas_dia:
+            orig = (v.get("Tipo de Candidatura") or "").strip() or "Não informado"
+            by_origin[orig] = by_origin.get(orig, 0) + 1
+        origin_parts = [f"{k}: {cnt}" for k, cnt in sorted(by_origin.items(), key=lambda item: (-item[1], item[0]))]
+        lines.append(f"- **Por origem:** {' | '.join(origin_parts)}")
+    lines.append("")
 
     if aplicadas:
         lines.append("**Candidaturas Enviadas (`Aplicado`):**")

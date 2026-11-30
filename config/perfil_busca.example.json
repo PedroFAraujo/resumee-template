@@ -9,6 +9,8 @@
   "linkedin_auth": {
     "auto_login": true,
     "usar_env": true,
+    "env_email": "LINKEDIN_EMAIL",
+    "env_senha": "LINKEDIN_PASSWORD",
     "email": "",
     "senha": "",
     "observacao": "Recomendado: defina LINKEDIN_EMAIL e LINKEDIN_PASSWORD no arquivo .env (ignorado pelo Git). Opcionalmente, preencha email/senha aqui como fallback local. Pausar imediatamente se exigir 2FA/código ou CAPTCHA."
@@ -31,6 +33,18 @@
         "modelos": ["Remoto"]
       }
     ],
+    "cidades_permitidas_presencial": [
+      "São Paulo",
+      "Grande São Paulo",
+      "Guarulhos",
+      "Osasco",
+      "Santo André",
+      "São Caetano do Sul",
+      "Diadema"
+    ],
+    "bairros_permitidos_presencial": [],
+    "regioes_evitar_presencial": [],
+    "bairros_evitar_presencial": [],
     "nivel": "Pleno",
     "max_abas_paralelas": 3,
     "limite_diario_easy_apply": null,
@@ -51,7 +65,30 @@
         "permitir_niveis": ["Júnior", "Junior", "Jr", "Pleno"]
       }
     ],
-    "areas_excluidas_observacao": "Regra por similaridade (não apenas correspondência exata): ignorar vagas cujo cargo ou escopo seja equivalente às áreas ou níveis listados em cargos_excluidos e cargos_excluidos_condicionais.",
+    "excluir_senioridades": [
+      "Sênior",
+      "Senior",
+      "Sr",
+      "Coordenador",
+      "Coordenadora",
+      "Gerente",
+      "Diretor",
+      "Diretora",
+      "Head",
+      "Estágio",
+      "Estagiário",
+      "Estagiária",
+      "Aprendiz",
+      "Jovem Aprendiz",
+      "Trainee"
+    ],
+    "excluir_temporario": true,
+    "excluir_exclusiva_pcd": false,
+    "salario_minimo_clt": 0,
+    "cargos_fora_dominio": [],
+    "palavras_bonus_titulo": [],
+    "palavras_bonus_descricao": [],
+    "areas_excluidas_observacao": "Regra por similaridade (não apenas correspondência exata): ignorar vagas cujo cargo ou escopo seja equivalente às áreas ou níveis listados em cargos_excluidos, excluir_senioridades e cargos_excluidos_condicionais.",
     "tipos_contrato_excluidos": ["PJ", "Pessoa Jurídica"],
     "regra_contrato": "NÃO enviar currículos se a contratação corresponder a um tipo em tipos_contrato_excluidos (ex.: PJ). Deixe [] se aceitar qualquer regime.",
     "excluir_finais_de_semana": true,
@@ -72,7 +109,7 @@
       "remunerac",
       "planta"
     ],
-    "observacao": "Responder SIM para início imediato quando disponibilidade_inicio_imediato=true. Se cidades_nao_disponiveis_presencial_hibrido tiver cidades listadas (ex.: ['Cidade A', 'Cidade B']), evitar vagas presenciais/híbridas nessas localidades. Se perguntar pretensão salarial, viagem ou outra pergunta não confirmada, NÃO inventar e deixar como 'Pendente - Ação Manual'."
+    "observacao": "Responder SIM para início imediato quando disponibilidade_inicio_imediato=true. Se cidades_nao_disponiveis_presencial_hibrido ou regioes_evitar_presencial tiverem localidades listadas, evitar vagas presenciais/híbridas nelas. Se perguntar pretensão salarial, viagem ou outra pergunta não confirmada, NÃO inventar e deixar como 'Pendente - Ação Manual'."
   },
   "regras_envio": {
     "formato_obrigatorio": "pdf",
@@ -109,6 +146,7 @@
       "nome": "Operações e Processos",
       "cv_pdf": "curriculos/CV_Maria_Operacoes_Processos.pdf",
       "cv_docx": "curriculos/CV_Maria_Operacoes_Processos.docx",
+      "palavras_chave": ["operacoes", "processos", "administrativo", "backoffice", "melhoria continua", "sla"],
       "buscas_booleanas": [
         "\"Analista de Operações\" OR \"Analista de Processos\" OR \"Analista Administrativo\" OR \"Backoffice\""
       ],
@@ -122,6 +160,7 @@
       "nome": "Análise e Dados",
       "cv_pdf": "curriculos/CV_Maria_Analise_Dados.pdf",
       "cv_docx": "curriculos/CV_Maria_Analise_Dados.docx",
+      "palavras_chave": ["dados", "bi", "business intelligence", "kpi", "power bi", "indicadores", "sql"],
       "buscas_booleanas": [
         "\"Analista de Dados\" OR \"Analista de BI\" OR \"Business Intelligence\" OR \"KPI\" OR \"Power BI\""
       ],
@@ -135,6 +174,7 @@
       "nome": "Gestão de Projetos",
       "cv_pdf": "curriculos/CV_Maria_Gestao_Projetos.pdf",
       "cv_docx": "curriculos/CV_Maria_Gestao_Projetos.docx",
+      "palavras_chave": ["projetos", "pmo", "scrum", "implantacao", "roadmap", "cronograma"],
       "buscas_booleanas": [
         "\"Analista de Projetos\" OR \"PMO\" OR \"Scrum\" OR \"Implantação\""
       ],
@@ -145,6 +185,89 @@
       ]
     }
   ],
+  "fontes_externas": {
+    "gupy_portal": {
+      "habilitado": true,
+      "estados": ["São Paulo"],
+      "incluir_remoto": true,
+      "termos": [
+        { "termo": "Analista de Operações", "frente": "Operações e Processos" },
+        { "termo": "Analista de Processos", "frente": "Operações e Processos" },
+        { "termo": "Analista de Dados", "frente": "Análise e Dados" },
+        { "termo": "Analista de BI", "frente": "Análise e Dados" },
+        { "termo": "Analista de Projetos", "frente": "Gestão de Projetos" },
+        { "termo": "Analista de Implantação", "frente": "Gestão de Projetos" }
+      ]
+    },
+    "gupy_empresas": {
+      "habilitado": false,
+      "subdominios": [],
+      "palavras_relevantes": [],
+      "observacao": "Opcional: adicione subdomínios <empresa>.gupy.io de empresas-alvo e defina habilitado=true."
+    },
+    "pandape_empresas": {
+      "habilitado": false,
+      "subdominios": [],
+      "palavras_relevantes": [],
+      "observacao": "Opcional: adicione subdomínios <empresa>.pandape.infojobs.com.br de empresas-alvo e defina habilitado=true."
+    },
+    "solides_portal": {
+      "habilitado": true,
+      "localidades": ["São Paulo - SP"],
+      "incluir_remoto": true,
+      "termos": [
+        { "termo": "Operações", "frente": "Operações e Processos" },
+        { "termo": "Processos", "frente": "Operações e Processos" },
+        { "termo": "Dados", "frente": "Análise e Dados" },
+        { "termo": "BI", "frente": "Análise e Dados" },
+        { "termo": "Projetos", "frente": "Gestão de Projetos" },
+        { "termo": "Implantação", "frente": "Gestão de Projetos" }
+      ]
+    },
+    "jobspy": {
+      "habilitado": true,
+      "sites": ["indeed", "glassdoor"],
+      "localidade": "São Paulo, SP",
+      "pais": "Brazil",
+      "results_per_query": 12,
+      "queries": [
+        { "termo": "Analista de Operações", "frente": "Operações e Processos", "incluir_remoto": true },
+        { "termo": "Analista de Dados OR BI", "frente": "Análise e Dados", "incluir_remoto": true },
+        { "termo": "Analista de Projetos OR PMO", "frente": "Gestão de Projetos", "incluir_remoto": true }
+      ]
+    },
+    "serpapi_google_jobs": {
+      "habilitado": true,
+      "env_var": "SERPAPI_API_KEY",
+      "localidade": "Sao Paulo, State of Sao Paulo, Brazil",
+      "queries": [
+        { "termo": "Analista de Operações OR Analista de Processos", "frente": "Operações e Processos", "incluir_remoto": true },
+        { "termo": "Analista de Dados OR Business Intelligence", "frente": "Análise e Dados", "incluir_remoto": true },
+        { "termo": "Analista de Projetos OR Implantação", "frente": "Gestão de Projetos", "incluir_remoto": true }
+      ]
+    },
+    "adzuna": {
+      "habilitado": true,
+      "env_vars": ["ADZUNA_APP_ID", "ADZUNA_APP_KEY"],
+      "localidade": "São Paulo",
+      "pais": "br",
+      "queries": [
+        { "termo": "Analista de Operações", "frente": "Operações e Processos", "incluir_remoto": true },
+        { "termo": "Analista de Dados", "frente": "Análise e Dados", "incluir_remoto": true },
+        { "termo": "Analista de Projetos", "frente": "Gestão de Projetos", "incluir_remoto": true }
+      ]
+    },
+    "jooble": {
+      "habilitado": true,
+      "env_var": "JOOBLE_API_KEY",
+      "localidade": "São Paulo",
+      "queries": [
+        { "termo": "Analista de Operações", "frente": "Operações e Processos", "incluir_remoto": true },
+        { "termo": "Analista de Dados", "frente": "Análise e Dados", "incluir_remoto": true },
+        { "termo": "Analista de Projetos", "frente": "Gestão de Projetos", "incluir_remoto": true }
+      ]
+    }
+  },
   "arquivos": {
     "planilha_xlsx": "planilhas/vagas_linkedin.xlsx",
     "planilha_csv": "planilhas/vagas_linkedin.csv",

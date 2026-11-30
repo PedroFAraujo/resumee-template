@@ -40,9 +40,27 @@ def _find_frente_cfg(cv_cfg: dict, frente: str) -> dict:
     return mestres[0] if mestres else {}
 
 
+def _clean_cargo_title(cargo_raw: str) -> str:
+    """Remove sufixos de localidade, modelo de trabalho e pipes de um título de vaga."""
+    cargo_clean = re.sub(r"\s*\|\s*.*$", "", str(cargo_raw or "").strip()).strip()
+    cargo_clean = re.sub(
+        r"\s*\(\s*(?:remoto|remote|h[ií]brido|hybrid|presencial|sp|s[aã]o\s+paulo)\s*\)",
+        "",
+        cargo_clean,
+        flags=re.I,
+    ).strip()
+    cargo_clean = re.sub(
+        r"\s*[-–—/]\s*(?:grande\s+s[aã]o\s+paulo|s[aã]o\s+paulo(?:\s*/\s*sp)?|sp|remoto|h[ií]brido|presencial).*$",
+        "",
+        cargo_clean,
+        flags=re.I,
+    ).strip()
+    return cargo_clean
+
+
 def build_subtitle(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
     cargo_raw = (vaga.get("Cargo") or "").strip()
-    cargo_clean = re.sub(r"\s*\|\s*.*$", "", cargo_raw).strip()
+    cargo_clean = _clean_cargo_title(cargo_raw)
     cargo_upper = cargo_clean.upper() if cargo_clean else "PROFISSIONAL"
 
     tag_rules = cv_cfg.get("tags_personalizacao", {})

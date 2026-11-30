@@ -1,5 +1,7 @@
 # Segredos e configurações pessoais
 .env
+.env.*
+!.env.example
 config/perfil_busca.json
 config/curriculo_base.json
 config/rejeicoes_feedback.json
@@ -15,9 +17,11 @@ planilhas/historico_vagas.json
 planilhas/vagas_linkedin.csv
 planilhas/vagas_linkedin.xlsx
 
-# Runtime, navegador e Python
+# Runtime, navegador, testes e Python
 .browser_profile/
 .playwright-mcp/
+.pytest_cache/
+htmlcov/
 __pycache__/
 *.pyc
 .venv/

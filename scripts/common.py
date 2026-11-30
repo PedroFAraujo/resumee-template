@@ -24,6 +24,7 @@ CURRICULO_BASE_EXAMPLE_PATH = CONFIG_DIR / "curriculo_base.example.json"
 FEEDBACK_PATH = CONFIG_DIR / "rejeicoes_feedback.json"
 HISTORICO_PATH = PLANILHAS_DIR / "historico_vagas.json"
 ENV_PATH = BASE_DIR / ".env"
+EXTERNAL_JOBS_PATH = PLAYWRIGHT_DIR / "external_jobs.json"
 
 _PLACEHOLDER_MARKERS = (
     "seu_usuario_github",
@@ -109,8 +110,10 @@ def get_linkedin_credentials(perfil: dict | None = None) -> tuple[str, str]:
     """Obtém credenciais do LinkedIn priorizando .env/variáveis de ambiente e fallback no JSON."""
     load_dotenv()
     auth = (perfil or {}).get("linkedin_auth", {})
-    email = os.environ.get("LINKEDIN_EMAIL", "").strip()
-    password = os.environ.get("LINKEDIN_PASSWORD", "").strip()
+    env_email_key = str(auth.get("env_email") or "LINKEDIN_EMAIL").strip()
+    env_pass_key = str(auth.get("env_senha") or "LINKEDIN_PASSWORD").strip()
+    email = os.environ.get(env_email_key, "").strip()
+    password = os.environ.get(env_pass_key, "").strip()
     if not email or is_placeholder(email):
         email = str(auth.get("email") or "").strip()
     if not password or is_placeholder(password):

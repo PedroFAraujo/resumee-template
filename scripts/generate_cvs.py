@@ -10,7 +10,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from pypdf import PdfReader
+try:
+    from pypdf import PdfReader
+except ImportError:  # pragma: no cover - necessário apenas para validar PDFs
+    PdfReader = None  # type: ignore[assignment]
 
 try:
     from docx import Document
@@ -419,6 +422,8 @@ def render_html(cfg: dict, subtitle: str, summary: str, skills: str, experiences
 
 def verify_pdf(pdf_path: Path, cfg: dict) -> bool:
     """Confirma que o PDF possui 1 página e inclui todos os termos obrigatórios configurados."""
+    if PdfReader is None:
+        raise RuntimeError("pypdf não está instalado. Execute com: uv run --with pypdf ...")
     reader = PdfReader(str(pdf_path))
     if len(reader.pages) != 1:
         return False
