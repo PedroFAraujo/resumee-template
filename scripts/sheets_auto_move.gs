@@ -39,6 +39,7 @@ const COL_CARGO = 6;     // Coluna F
 const COL_STATUS = 10;   // Coluna J
 const COL_MOTIVO = 17;   // Coluna Q ("Motivo da Rejeição")
 const COL_ORIGEM = 18;   // Coluna R ("Origem")
+const COL_JOB_ID = 19;   // Coluna S oculta ("Job ID")
 const COR_VERDE = "#C8E6C9";
 const COR_TEXTO_VERDE = "#1B5E20";
 const COR_VERMELHO = "#FFCDD2";
@@ -61,14 +62,26 @@ function _isLinhaVazia(sheet, row) {
   return !empresa && !cargo;
 }
 
-function _encontrarLinhaVaga(sheet, rowHint, empresa, cargo) {
+function _encontrarLinhaVaga(sheet, rowHint, empresa, cargo, jobId) {
+  const hasJobIdCol = sheet.getLastColumn() >= COL_JOB_ID;
+  const targetJobId = String(jobId || "").trim();
   if (rowHint > 1 && rowHint <= sheet.getLastRow()) {
+    if (hasJobIdCol && targetJobId) {
+      const idHint = String(sheet.getRange(rowHint, COL_JOB_ID).getValue() || "").trim();
+      if (idHint === targetJobId) return rowHint;
+    }
     const eHint = String(sheet.getRange(rowHint, COL_EMPRESA).getValue() || "").trim();
     const cHint = String(sheet.getRange(rowHint, COL_CARGO).getValue() || "").trim();
     if (eHint === empresa && cHint === cargo) return rowHint;
   }
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) return -1;
+  if (hasJobIdCol && targetJobId) {
+    const idVals = sheet.getRange(2, COL_JOB_ID, lastRow - 1, 1).getValues();
+    for (let i = 0; i < idVals.length; i++) {
+      if (String(idVals[i][0] || "").trim() === targetJobId) return i + 2;
+    }
+  }
   const vals = sheet.getRange(2, COL_EMPRESA, lastRow - 1, COL_CARGO - COL_EMPRESA + 1).getValues();
   for (let i = 0; i < vals.length; i++) {
     const e = String(vals[i][0] || "").trim();
@@ -78,14 +91,14 @@ function _encontrarLinhaVaga(sheet, rowHint, empresa, cargo) {
   return -1;
 }
 
-function _moverComLock(ss, sheet, rowHint, empresa, cargo, isConcluido, motivoRejeicao) {
+function _moverComLock(ss, sheet, rowHint, empresa, cargo, jobId, isConcluido, motivoRejeicao) {
   const lock = LockService.getDocumentLock();
   if (!lock.tryLock(10000)) {
     ss.toast("Outra movimentação está em andamento. Tente novamente em instantes.", "Vagas LinkedIn", 5);
     return;
   }
   try {
-    const targetRow = _encontrarLinhaVaga(sheet, rowHint, empresa, cargo);
+    const targetRow = _encontrarLinhaVaga(sheet, rowHint, empresa, cargo, jobId);
     if (targetRow <= 1 || _isLinhaVazia(sheet, targetRow)) return;
     _moverLinha(ss, sheet, targetRow, isConcluido, motivoRejeicao);
   } finally {
@@ -113,9 +126,10 @@ function aoEditarPlanilha(e) {
 
   const empresa = String(sheet.getRange(row, COL_EMPRESA).getValue() || "").trim();
   const cargo = String(sheet.getRange(row, COL_CARGO).getValue() || "").trim();
+  const jobId = sheet.getLastColumn() >= COL_JOB_ID ? String(sheet.getRange(row, COL_JOB_ID).getValue() || "").trim() : "";
   const isConcluido = col === COL_CONCLUIDO;
   if (isConcluido) {
-    _moverComLock(e.source, sheet, row, empresa, cargo, true, "");
+    _moverComLock(e.source, sheet, row, empresa, cargo, jobId, true, "");
   } else {
     _rejeitarComModal(e.source, sheet, row);
   }
@@ -155,14 +169,16 @@ function concluirLinhaSelecionada() {
   }
   const empresa = String(sheet.getRange(row, COL_EMPRESA).getValue() || "").trim();
   const cargo = String(sheet.getRange(row, COL_CARGO).getValue() || "").trim();
+  const jobId = sheet.getLastColumn() >= COL_JOB_ID ? String(sheet.getRange(row, COL_JOB_ID).getValue() || "").trim() : "";
   sheet.getRange(row, COL_CONCLUIDO).setValue(true);
-  _moverComLock(ss, sheet, row, empresa, cargo, true, "");
+  _moverComLock(ss, sheet, row, empresa, cargo, jobId, true, "");
 }
 
 function _rejeitarComModal(ss, sheet, row) {
   if (_isLinhaVazia(sheet, row)) return;
   const empresa = String(sheet.getRange(row, COL_EMPRESA).getValue() || "").trim();
   const cargo = String(sheet.getRange(row, COL_CARGO).getValue() || "").trim();
+  const jobId = sheet.getLastColumn() >= COL_JOB_ID ? String(sheet.getRange(row, COL_JOB_ID).getValue() || "").trim() : "";
   const motivoAtual = String(sheet.getRange(row, COL_MOTIVO).getValue() || "").trim();
 
   let motivo = motivoAtual;
@@ -179,7 +195,7 @@ function _rejeitarComModal(ss, sheet, row) {
 
     // Se cancelou ou fechou o modal no X, desfaz a marcação
     if (btn !== ui.Button.OK) {
-      const targetCancelRow = _encontrarLinhaVaga(sheet, row, empresa, cargo);
+      const targetCancelRow = _encontrarLinhaVaga(sheet, row, empresa, cargo, jobId);
       if (targetCancelRow > 1) {
         sheet.getRange(targetCancelRow, COL_REJEITADO).setValue(false);
       }
@@ -199,7 +215,7 @@ function _rejeitarComModal(ss, sheet, row) {
     );
   }
 
-  _moverComLock(ss, sheet, row, empresa, cargo, false, motivo);
+  _moverComLock(ss, sheet, row, empresa, cargo, jobId, false, motivo);
 }
 
 function _moverLinha(ss, sheet, row, isConcluido, motivoRejeicao) {
@@ -212,7 +228,7 @@ function _moverLinha(ss, sheet, row, isConcluido, motivoRejeicao) {
   const targetSheet = ss.getSheetByName(targetTabName);
   if (!targetSheet) return;
 
-  const lastCol = Math.max(sheet.getLastColumn(), COL_ORIGEM);
+  const lastCol = Math.max(sheet.getLastColumn(), COL_ORIGEM, COL_JOB_ID);
   const rowRange = sheet.getRange(row, 1, 1, lastCol);
 
   // Garante exclusividade entre Concluído e Rejeitado

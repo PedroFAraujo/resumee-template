@@ -14,6 +14,11 @@ curriculos/personalizados/*.pdf
 
 # Planilhas e histórico de vagas
 planilhas/historico_vagas.json
+planilhas/*.json.bak
+planilhas/*.db
+planilhas/*.db-wal
+planilhas/*.db-shm
+planilhas/runs.jsonl
 planilhas/vagas_linkedin.csv
 planilhas/vagas_linkedin.xlsx
 

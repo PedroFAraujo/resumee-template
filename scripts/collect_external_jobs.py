@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -18,8 +19,10 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import common as project_common  # noqa: E402
 import rules  # noqa: E402
+import storage  # noqa: E402
 import tracker  # noqa: E402
 from collectors.apis import collect_adzuna, collect_jooble, collect_serpapi  # noqa: E402
+from collectors.base import ConnectorResult, ConnectorStatus, resolve_connector_status  # noqa: E402,F401
 from collectors.common import (  # noqa: E402,F401
     ALL_SOURCES,
     BASE_DIR,
@@ -121,9 +124,26 @@ def run_sources_parallel(
     seen_ids: set[str],
     seen_fps: set[str],
     stats: dict[str, Any],
+    *,
+    checkpoint_results: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] | None = None,
+    on_source_done: Any = None,
 ) -> list[dict[str, Any]]:
     """Executa os conectores selecionados em paralelo com estado isolado por conector."""
-    def _run_one(src: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    cached = checkpoint_results or {}
+
+    def _run_one(src: str) -> ConnectorResult:
+        if src in cached:
+            items, conn_info = cached[src]
+            info_copy = dict(conn_info)
+            info_copy["resumed"] = True
+            return ConnectorResult(
+                source=src,
+                status=info_copy.get("status", "ok"),
+                jobs=items,
+                errors=list(info_copy.get("errors") or []),
+                metrics=info_copy,
+            )
+
         local_stats: dict[str, Any] = {"connectors": {}}
         runners = {
             "gupy_portal": lambda: collect_gupy_portal(perfil, hours, local_stats),
@@ -136,26 +156,50 @@ def run_sources_parallel(
             "adzuna": lambda: collect_adzuna(perfil, hours, local_stats),
             "jooble": lambda: collect_jooble(perfil, hours, local_stats),
         }
+        t0 = time.monotonic()
         try:
             items = runners[src]()
-            conn_info = local_stats["connectors"].get(src, {"status": "ok", "raw": len(items)})
-            return src, items, conn_info
+            duration_ms = round((time.monotonic() - t0) * 1000)
+            conn_info = dict(local_stats["connectors"].get(src, {"status": "ok", "raw": len(items)}))
+            conn_info["duration_ms"] = duration_ms
+            errs = list(conn_info.get("errors") or [])
+            st: ConnectorStatus = conn_info.get("status", "ok")
+            if st == "ok" and errs:
+                st = resolve_connector_status(len(items), errs)
+                conn_info["status"] = st
+            return ConnectorResult(
+                source=src,
+                status=st,
+                jobs=items,
+                errors=errs,
+                metrics=conn_info,
+            )
         except Exception as exc:
-            return src, [], {"status": "error", "raw": 0, "errors": [str(exc)]}
+            duration_ms = round((time.monotonic() - t0) * 1000)
+            err_msg = project_common.redact_secrets(str(exc))
+            return ConnectorResult(
+                source=src,
+                status="error",
+                jobs=[],
+                errors=[err_msg],
+                metrics={"status": "error", "raw": 0, "duration_ms": duration_ms, "errors": [err_msg]},
+            )
 
     raw_jobs: list[dict[str, Any]] = []
-    by_src: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] = {}
+    by_src: dict[str, ConnectorResult] = {}
     workers = min(6, max(1, len(selected_sources)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futs = {pool.submit(_run_one, src): src for src in selected_sources}
         for fut in as_completed(futs):
-            src, items, conn_info = fut.result()
-            by_src[src] = (items, conn_info)
+            res = fut.result()
+            by_src[res.source] = res
+            if on_source_done is not None:
+                on_source_done(res)
 
     for src in selected_sources:
-        items, conn_info = by_src[src]
-        stats["connectors"][src] = conn_info
-        raw_jobs.extend(items)
+        res = by_src[src]
+        stats["connectors"][src] = res.to_stats_dict()
+        raw_jobs.extend(res.jobs)
     return raw_jobs
 
 
@@ -172,6 +216,7 @@ def main() -> None:
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="Arquivo JSON de saída")
     parser.add_argument("--status", "--status-only", dest="status_only", action="store_true", help="Apenas exibe o status dos conectores")
     parser.add_argument("--verify-links", action="store_true", help="Verifica se os links das vagas filtradas ainda estão abertos")
+    parser.add_argument("--resume", action="store_true", help="Retoma coleta externa interrompida usando checkpoint SQLite")
     args = parser.parse_args()
 
     perfil = project_common.load_perfil()
@@ -190,6 +235,7 @@ def main() -> None:
     historico = tracker.load_historico()
     feedback = _load_feedback()
     hours = args.hours if args.hours is not None else compute_dynamic_hours(perfil, historico)
+    db_path = tracker._effective_db_path(perfil)
 
     vagas = historico.get("vagas", {})
     seen_ids = set(vagas.keys())
@@ -215,17 +261,70 @@ def main() -> None:
         "deduped_cross_source": 0,
     }
 
-    raw_jobs = run_sources_parallel(selected_sources, perfil, hours, seen_ids, seen_fps, stats)
+    checkpoint_results: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] = {}
+    run_id = ""
+    cp_state: dict[str, Any] = {"completed": {}}
+    if args.resume:
+        prev = storage.get_resumable_run("collect_external", db_path)
+        if prev:
+            run_id = prev["run_id"]
+            prev_cp = prev.get("checkpoint", {})
+            completed_map = prev_cp.get("completed") or {}
+            if isinstance(completed_map, dict):
+                cp_state["completed"] = completed_map
+                for src_name, entry in completed_map.items():
+                    if isinstance(entry, dict):
+                        checkpoint_results[src_name] = (
+                            list(entry.get("jobs") or []),
+                            dict(entry.get("info") or {}),
+                        )
+    if not run_id:
+        run_id = storage.start_run("collect_external", db_path, checkpoint=cp_state)
+
+    def _on_source_done(res: ConnectorResult) -> None:
+        if res.status in ("ok", "partial"):
+            cp_state["completed"][res.source] = {
+                "jobs": res.jobs,
+                "info": res.to_stats_dict(),
+            }
+            storage.update_run_checkpoint(run_id, cp_state, db_path)
+
+    raw_jobs = run_sources_parallel(
+        selected_sources,
+        perfil,
+        hours,
+        seen_ids,
+        seen_fps,
+        stats,
+        checkpoint_results=checkpoint_results,
+        on_source_done=_on_source_done,
+    )
     stats["total_raw"] = len(raw_jobs)
     filtered_jobs = filter_and_dedupe(raw_jobs, perfil, seen_ids, seen_fps, stats, feedback=feedback)
     if args.verify_links:
-        filtered_jobs = verify_jobs_liveness(filtered_jobs, stats)
+        ttl_hours = int(perfil.get("fontes_externas", {}).get("liveness_cache_ttl_horas") or 12)
+        filtered_jobs = verify_jobs_liveness(filtered_jobs, stats, db_path=db_path, ttl_hours=ttl_hours)
     stats["total_after_filters"] = len(filtered_jobs)
+
+    statuses = [str(c.get("status") or "") for c in stats["connectors"].values()]
+    if any(s in ("partial", "error") for s in statuses):
+        run_status = "partial" if stats["total_raw"] > 0 or any(s == "ok" for s in statuses) else "error"
+    else:
+        run_status = "ok"
+    storage.finish_run(
+        run_id,
+        run_status,
+        stats,
+        db_path,
+        checkpoint=cp_state,
+        export_jsonl=db_path.with_name("runs.jsonl"),
+    )
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     result = {
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "run_id": run_id,
         "window_hours": hours,
         "stats": stats,
         "jobs": filtered_jobs,

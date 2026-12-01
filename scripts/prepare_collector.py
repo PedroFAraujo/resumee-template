@@ -16,6 +16,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import common  # noqa: E402
 import rules  # noqa: E402
+import scoring  # noqa: E402
+import storage  # noqa: E402
 import tracker  # noqa: E402
 
 DEFAULT_OUT = common.PLAYWRIGHT_DIR / "run_collector.js"
@@ -104,7 +106,21 @@ def main() -> None:
     args = parser.parse_args()
 
     perfil = common.load_perfil()
-    historico = json.loads(common.HISTORICO_PATH.read_text(encoding="utf-8")) if common.HISTORICO_PATH.exists() else {"vagas": {}}
+    historico = tracker.load_historico()
+    db_path = tracker._effective_db_path(perfil)
+    company_sites_cache = storage.get_company_cache(db_path)
+    fb_payload = {}
+    if common.FEEDBACK_PATH.exists():
+        try:
+            fb_payload = json.loads(common.FEEDBACK_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            fb_payload = {}
+    fb_rules = scoring.extract_feedback_rules(fb_payload)
+    rejected_feedback = {
+        "companies": sorted(fb_rules.rejected_companies),
+        "penaltyTerms": sorted(fb_rules.penalty_keywords.keys()),
+        "penaltyThemes": sorted(fb_rules.penalty_themes.keys()),
+    }
     filtros = perfil.get("filtros_linkedin", {})
     respostas = perfil.get("respostas_padrao", {})
 
@@ -172,6 +188,8 @@ def main() -> None:
         "minSalary": min_salary,
         "excludeWeekends": exclude_weekends,
         "maxParallelTabs": max_tabs,
+        "companySitesCache": company_sites_cache,
+        "rejectedFeedback": rejected_feedback,
         "searches": searches,
         "directCandidates": direct_candidates,
     }

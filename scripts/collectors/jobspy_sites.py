@@ -8,8 +8,9 @@ import time
 from typing import Any
 
 from . import common
+from .base import resolve_connector_status
 from .filters import (
-    _evaluate_location,
+    evaluate_location_detail,
     _get_allowed_cities,
     _get_allowed_neighborhoods,
     _get_restricted_regions,
@@ -90,7 +91,7 @@ def collect_jobspy_site(site: str, perfil: dict, hours: int, stats: dict) -> lis
                         else False
                     )
                     wfh = _safe_str(rec.get("work_from_home_type"))
-                    allowed_loc, restrita, loc_label = _evaluate_location(
+                    loc_ev = evaluate_location_detail(
                         loc_val,
                         wfh,
                         is_remote_flag=is_rem,
@@ -109,20 +110,18 @@ def collect_jobspy_site(site: str, perfil: dict, hours: int, stats: dict) -> lis
                         frente=frente,
                         cargo=title,
                         empresa=company,
-                        localidade_modelo=loc_label,
+                        localidade_modelo=loc_ev.label,
                         data_publicacao=pub[:10],
                         link_vaga=job_url,
                         descricao=desc,
                         site_empresa=site_emp,
                     )
-                    cand["_loc_allowed"] = allowed_loc
-                    cand["_loc_restrita"] = restrita
                     raw_items.append(cand)
             except Exception as exc:
-                errors.append(f"{termo} ({loc}): {exc}")
+                errors.append(f"{termo} ({loc}): {common.project_common.redact_secrets(str(exc))}")
 
     stats["connectors"][site] = {
-        "status": "ok" if not errors or raw_items else "error",
+        "status": resolve_connector_status(len(raw_items), errors),
         "queries": len(queries),
         "raw": len(raw_items),
         "errors": errors[:5],

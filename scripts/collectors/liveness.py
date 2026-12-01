@@ -1,23 +1,41 @@
-"""Verificador leve de links e vagas ainda abertas."""
+"""Verificador leve de links e vagas ainda abertas com streaming cap e cache TTL."""
 
 from __future__ import annotations
 
+import inspect
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any
+
+import storage
 
 from . import common
 from .filters import CLOSED_JOB_RE
 
+MAX_LIVENESS_BYTES = 262_144
 
-def check_job_liveness(url: str, timeout: int = 12) -> tuple[str, str]:
+
+def _fetch_capped(url: str, timeout: int, max_bytes: int = MAX_LIVENESS_BYTES) -> str:
+    """Chama _fetch_text passando max_bytes quando suportado (retrocompatível com mocks)."""
+    fn = common._fetch_text
+    try:
+        sig = inspect.signature(fn)
+        if "max_bytes" in sig.parameters:
+            return fn(url, timeout=timeout, max_bytes=max_bytes)
+    except (TypeError, ValueError):
+        pass
+    return fn(url, timeout=timeout)
+
+
+def check_job_liveness(url: str, timeout: int = 12, *, max_bytes: int = MAX_LIVENESS_BYTES) -> tuple[str, str]:
     """Verifica se uma vaga ainda está aberta. Retorna ('active'|'closed'|'unverified', motivo)."""
     u = str(url or "").strip()
     if not u.startswith(("http://", "https://")):
         return "unverified", "missing_url"
     low = u.lower()
     try:
-        body = common._fetch_text(u, timeout=timeout)
+        body = _fetch_capped(u, timeout=timeout, max_bytes=max_bytes)
     except urllib.error.HTTPError as exc:
         code = exc.code
         try:
@@ -62,28 +80,50 @@ def check_job_liveness(url: str, timeout: int = 12) -> tuple[str, str]:
     return "active", "http_200"
 
 
-def verify_jobs_liveness(jobs: list[dict[str, Any]], stats: dict) -> list[dict[str, Any]]:
-    """Verifica links das vagas aprovadas, removendo apenas vagas confirmadas como encerradas."""
+def verify_jobs_liveness(
+    jobs: list[dict[str, Any]],
+    stats: dict,
+    *,
+    db_path: Path | None = None,
+    ttl_hours: int = 12,
+) -> list[dict[str, Any]]:
+    """Verifica links das vagas aprovadas com cache TTL em SQLite, removendo apenas vagas encerradas."""
     surviving: list[dict[str, Any]] = []
     to_check: list[tuple[int, dict[str, Any]]] = []
     already_fresh = ("gupy_empresas", "pandape_empresas", "solides_portal")
+    effective_db = db_path or common.tracker._effective_db_path()
+    ttl_seconds = max(0, int(ttl_hours) * 3600)
 
+    results: dict[int, tuple[str, str]] = {}
+    cache_hits = 0
     for idx, job in enumerate(jobs):
         if job.get("fonte") in already_fresh:
             job["link_status"] = "active"
+            continue
+        url = str(job.get("link_vaga") or "").strip()
+        cached = storage.get_liveness_cached(url, effective_db) if url else None
+        if cached is not None:
+            results[idx] = cached
+            cache_hits += 1
         else:
             to_check.append((idx, job))
 
-    results: dict[int, tuple[str, str]] = {}
+    if cache_hits:
+        stats["liveness_cache_hits"] = stats.get("liveness_cache_hits", 0) + cache_hits
+
     if to_check:
         with ThreadPoolExecutor(max_workers=4) as pool:
-            futs = {pool.submit(check_job_liveness, j.get("link_vaga", "")): idx for idx, j in to_check}
+            futs = {pool.submit(check_job_liveness, j.get("link_vaga", "")): (idx, j) for idx, j in to_check}
             for fut in as_completed(futs):
-                idx = futs[fut]
+                idx, j = futs[fut]
                 try:
-                    results[idx] = fut.result()
+                    res = fut.result()
                 except Exception as exc:
-                    results[idx] = ("unverified", f"err_{type(exc).__name__}")
+                    res = ("unverified", f"err_{type(exc).__name__}")
+                results[idx] = res
+                url = str(j.get("link_vaga") or "").strip()
+                if url and res[0] in ("active", "closed"):
+                    storage.put_liveness_cached(url, res[0], res[1], effective_db, ttl_seconds=ttl_seconds)
 
     for idx, job in enumerate(jobs):
         if job.get("fonte") in already_fresh:

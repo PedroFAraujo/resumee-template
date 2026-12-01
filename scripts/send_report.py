@@ -17,7 +17,16 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import common  # noqa: E402
+import storage  # noqa: E402
 import tracker  # noqa: E402
+
+
+def _score_num(v: dict) -> float:
+    raw = str(v.get("Compatibilidade (%)") or "").replace("%", "").strip()
+    try:
+        return float(raw) if raw else 0.0
+    except ValueError:
+        return 0.0
 
 
 def build_markdown(
@@ -26,6 +35,10 @@ def build_markdown(
     greeting_name: str,
     sheet_url: str = "",
     github_enabled: bool = True,
+    *,
+    top_externas_limit: int = 5,
+    latest_run: dict | None = None,
+    total_pending_queue: int | None = None,
 ) -> str:
     aplicadas = [v for v in vagas_dia if v.get("Status") == "Aplicado"]
     rejeitadas = [v for v in vagas_dia if v.get("Status") == "Rejeitado"]
@@ -62,6 +75,8 @@ def build_markdown(
         f"- **Pendentes - Ação Manual:** {len(pendentes)}",
         f"- **Total:** {len(vagas_dia)}",
     ])
+    if total_pending_queue is not None:
+        lines.append(f"- **Fila Pendente Acumulada:** {total_pending_queue}")
     if vagas_dia:
         by_origin: dict[str, int] = {}
         for v in vagas_dia:
@@ -88,6 +103,30 @@ def build_markdown(
         lines.append(
             f"**Externas (`Não Aplicado (Externo)`):** {len(externas)} vaga(s) registrada(s) na planilha com currículo personalizado pronto para download."
         )
+        top_ext = sorted(externas, key=lambda v: (-_score_num(v), str(v.get("Nome da Empresa") or "")))[:max(0, int(top_externas_limit))]
+        if top_ext:
+            lines.append("**Top Vagas Externas:**")
+            for idx, v in enumerate(top_ext, 1):
+                comp = int(_score_num(v))
+                orig = (v.get("Origem") or "").strip() or (v.get("Tipo de Candidatura") or "").strip() or "Externo"
+                link = (v.get("Link da Vaga") or "").strip()
+                link_part = f" — {link}" if link else ""
+                lines.append(f"{idx}. **{v.get('Nome da Empresa', '')}** — {v.get('Cargo', '')} ({comp}% | {orig}){link_part}")
+        lines.append("")
+
+    conns = ((latest_run or {}).get("metrics") or {}).get("connectors") or {}
+    if isinstance(conns, dict) and conns:
+        lines.append("### Saúde dos Conectores (Última Coleta)")
+        for src, info in conns.items():
+            if not isinstance(info, dict):
+                continue
+            st = str(info.get("status") or "unknown")
+            if st == "disabled":
+                continue
+            raw_cnt = int(info.get("raw") or 0)
+            dur = info.get("duration_ms")
+            dur_str = f", {dur} ms" if dur is not None else ""
+            lines.append(f"- **{src}:** `{st}` ({raw_cnt} brutas{dur_str})")
         lines.append("")
 
     return "\n".join(lines)
@@ -118,11 +157,15 @@ def main() -> None:
         full_name = str(cand.get("nome") or "").strip()
         saudacao_nome = full_name.split()[0] if full_name else "Candidato(a)"
 
-    historico = (
-        json.loads(common.HISTORICO_PATH.read_text(encoding="utf-8")).get("vagas", {})
-        if common.HISTORICO_PATH.exists()
-        else {}
-    )
+    default_hist = common.PLANILHAS_DIR / "historico_vagas.json"
+    hist_override = common.HISTORICO_PATH if common.HISTORICO_PATH != default_hist else None
+    hist_data = tracker.load_historico(legacy_json_path=hist_override)
+    historico = hist_data.get("vagas", {})
+    db_path = hist_override.with_name("vagas.db") if hist_override is not None else tracker._effective_db_path(perfil)
+    latest_runs = storage.get_latest_runs(db_path, stage="collect_external", limit=1) if db_path.exists() else []
+    latest_run = latest_runs[0] if latest_runs else None
+    total_pending = sum(1 for v in historico.values() if v.get("Status") not in ("Aplicado", "Rejeitado"))
+
     dt_obj = dt.date.fromisoformat(args.date)
     vagas_dia = [v for v in historico.values() if tracker.parse_date_any(str(v.get("Data") or "")) == dt_obj]
 
@@ -131,13 +174,15 @@ def main() -> None:
     subject = _format_subject(subject_tpl, date_br)
 
     sheet_url = str(perfil.get("google_sheets", {}).get("spreadsheet_url") or "").strip()
-    github_enabled = perfil.get("github", {}).get("habilitado", True) is not False
+    github_enabled = common.resolve_pdf_provider(perfil) != "local" and (perfil.get("github", {}).get("habilitado", True) is not False)
     md_content = build_markdown(
         vagas_dia,
         date_br,
         greeting_name=saudacao_nome,
         sheet_url=sheet_url,
         github_enabled=github_enabled,
+        latest_run=latest_run,
+        total_pending_queue=total_pending,
     )
 
     if notif.get("habilitado") is False or args.dry_run:

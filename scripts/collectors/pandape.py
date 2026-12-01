@@ -8,9 +8,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from . import common
+from .base import resolve_connector_status
 from .filters import (
     CLOSED_JOB_RE,
-    _evaluate_location,
+    evaluate_location_detail,
     _get_allowed_cities,
     _get_allowed_neighborhoods,
     _get_restricted_regions,
@@ -171,7 +172,7 @@ def collect_pandape_empresas(
                     loc_candidate = card_no_title.split("  ")[0].strip() if card_no_title else ""
                     loc_match = re.search(r"([A-Za-zÀ-ÿ\s]+?\s*-\s*[A-Z]{2})", card_no_title)
                     loc_str = loc_match.group(1).strip() if loc_match else loc_candidate[:80]
-                    allowed_loc, restrita, loc_label = _evaluate_location(
+                    loc_ev = evaluate_location_detail(
                         loc_str,
                         wt,
                         allowed_cities=allowed_cities,
@@ -179,7 +180,7 @@ def collect_pandape_empresas(
                         restricted_regions=restricted_regions,
                         outside_geo_spec=outside_geo_spec,
                     )
-                    if not allowed_loc or restrita:
+                    if not loc_ev.allowed or loc_ev.is_restricted:
                         skipped_board_location += 1
                         continue
 
@@ -188,13 +189,11 @@ def collect_pandape_empresas(
                         "detail_id": c["detail_id"],
                         "company": comp_name,
                         "title": title,
-                        "loc_label": loc_label,
+                        "loc_label": loc_ev.label,
                         "pub_iso": c["pub_iso"],
-                        "allowed_loc": allowed_loc,
-                        "restrita": restrita,
                     })
             except Exception as exc:
-                errors.append(f"{sub}.pandape.infojobs.com.br: {exc}")
+                errors.append(f"{sub}.pandape.infojobs.com.br: {common.project_common.redact_secrets(str(exc))}")
 
     def _fetch_detail(entry: dict[str, Any]) -> dict[str, Any] | None:
         detail_url = f"https://{entry['sub']}.pandape.infojobs.com.br/Detail/{entry['detail_id']}"
@@ -216,8 +215,6 @@ def collect_pandape_empresas(
             link_vaga=detail_url,
             descricao=desc,
         )
-        cand["_loc_allowed"] = entry["allowed_loc"]
-        cand["_loc_restrita"] = entry["restrita"]
         return cand
 
     raw_items: list[dict[str, Any]] = []
@@ -230,10 +227,10 @@ def collect_pandape_empresas(
                 if res is not None:
                     raw_items.append(res)
             except Exception as exc:
-                errors.append(f"{e['sub']}/Detail/{e['detail_id']}: {exc}")
+                errors.append(f"{e['sub']}/Detail/{e['detail_id']}: {common.project_common.redact_secrets(str(exc))}")
 
     stats["connectors"]["pandape_empresas"] = {
-        "status": "ok" if not errors or raw_items else "error",
+        "status": resolve_connector_status(len(raw_items), errors),
         "boards_checked": len(subdomains),
         "pages_fetched": pages_fetched,
         "shortlisted": len(shortlist),

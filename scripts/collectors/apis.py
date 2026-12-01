@@ -10,8 +10,9 @@ from typing import Any
 from urllib.parse import urlencode
 
 from . import common
+from .base import resolve_connector_status
 from .filters import (
-    _evaluate_location,
+    evaluate_location_detail,
     _get_allowed_cities,
     _get_allowed_neighborhoods,
     _get_restricted_regions,
@@ -84,7 +85,7 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
                         and _has_remote_signal(f"{title} {loc_val} {desc_str[:600]}")
                     )
                     wfh = "remote" if is_rem else ""
-                    allowed_loc, restrita, loc_label = _evaluate_location(
+                    loc_ev = evaluate_location_detail(
                         loc_val,
                         wfh,
                         is_remote_flag=is_rem,
@@ -103,19 +104,17 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
                         frente=frente,
                         cargo=title,
                         empresa=company,
-                        localidade_modelo=loc_label,
+                        localidade_modelo=loc_ev.label,
                         data_publicacao=dt.date.today().isoformat(),
                         link_vaga=link,
                         descricao=desc_str,
                     )
-                    cand["_loc_allowed"] = allowed_loc
-                    cand["_loc_restrita"] = restrita
                     raw_items.append(cand)
             except Exception as exc:
                 errors.append(f"{q_str} ({loc_param}): {common.project_common.redact_secrets(str(exc), [api_key])}")
 
     stats["connectors"]["serpapi"] = {
-        "status": "ok" if not errors or raw_items else "error",
+        "status": resolve_connector_status(len(raw_items), errors),
         "queries": query_runs,
         "raw": len(raw_items),
         "errors": errors[:5],
@@ -183,7 +182,7 @@ def collect_adzuna(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                     loc_val = str(loc_obj.get("display_name") or "").strip()
                     desc = str(job.get("description") or "")
                     is_rem = force_remote and _has_remote_signal(f"{title} {loc_val} {desc[:600]}")
-                    allowed_loc, restrita, loc_label = _evaluate_location(
+                    loc_ev = evaluate_location_detail(
                         loc_val,
                         is_remote_flag=is_rem,
                         allowed_cities=allowed_cities,
@@ -199,19 +198,17 @@ def collect_adzuna(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                         frente=frente,
                         cargo=title,
                         empresa=company,
-                        localidade_modelo=loc_label,
+                        localidade_modelo=loc_ev.label,
                         data_publicacao=common._format_pub_date(pub),
                         link_vaga=link,
                         descricao=desc,
                     )
-                    cand["_loc_allowed"] = allowed_loc
-                    cand["_loc_restrita"] = restrita
                     raw_items.append(cand)
             except Exception as exc:
                 errors.append(f"{what_q}: {common.project_common.redact_secrets(str(exc), [app_id, app_key])}")
 
     stats["connectors"]["adzuna"] = {
-        "status": "ok" if not errors or raw_items else "error",
+        "status": resolve_connector_status(len(raw_items), errors),
         "queries": query_runs,
         "raw": len(raw_items),
         "errors": errors[:5],
@@ -270,7 +267,7 @@ def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                     loc_val = str(job.get("location") or "").strip()
                     snippet = str(job.get("snippet") or "")
                     is_rem = force_remote and _has_remote_signal(f"{title} {loc_val} {snippet[:600]}")
-                    allowed_loc, restrita, loc_label = _evaluate_location(
+                    loc_ev = evaluate_location_detail(
                         loc_val,
                         is_remote_flag=is_rem,
                         allowed_cities=allowed_cities,
@@ -286,19 +283,17 @@ def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                         frente=frente,
                         cargo=title,
                         empresa=company,
-                        localidade_modelo=loc_label,
+                        localidade_modelo=loc_ev.label,
                         data_publicacao=common._format_pub_date(str(pub or "")),
                         link_vaga=link,
                         descricao=snippet,
                     )
-                    cand["_loc_allowed"] = allowed_loc
-                    cand["_loc_restrita"] = restrita
                     raw_items.append(cand)
             except Exception as exc:
                 errors.append(f"{kw_q}: {common.project_common.redact_secrets(str(exc), [api_key])}")
 
     stats["connectors"]["jooble"] = {
-        "status": "ok" if not errors or raw_items else "error",
+        "status": resolve_connector_status(len(raw_items), errors),
         "queries": query_runs,
         "raw": len(raw_items),
         "errors": errors[:5],

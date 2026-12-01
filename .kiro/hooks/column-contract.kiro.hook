@@ -1,8 +1,8 @@
 {
   "enabled": true,
   "name": "Spreadsheet Column Contract",
-  "description": "Verifica consistência das 18 colunas entre tracker, gsheets_sync e Apps Script",
-  "version": "1",
+  "description": "Verifica consistência das colunas A–R (tracker) e Coluna S oculta Job ID (gsheets_sync e Apps Script)",
+  "version": "2",
   "when": {
     "type": "fileEdited",
     "patterns": [

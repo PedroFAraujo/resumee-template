@@ -5,14 +5,17 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .base import LocationEval
 from .common import (
     SOURCE_PRIORITY,
     _extract_rejected_companies,
     _frente_cv_map,
     norm_text,
+    project_common,
     tracker,
 )
 import rules  # noqa: E402
+import scoring  # noqa: E402
 
 CLOSED_JOB_RE = re.compile(
     r"vaga\s+encerrada|esta\s+vaga\s+nao\s+esta\s+mais\s+disponivel|"
@@ -342,7 +345,7 @@ def _get_outside_geo_spec(perfil: dict | None) -> dict[str, list[str]]:
     return rules.build_outside_geo_spec(perfil)
 
 
-def _evaluate_location(
+def evaluate_location_detail(
     loc_str: str,
     workplace_type: str = "",
     is_remote_flag: bool = False,
@@ -353,8 +356,8 @@ def _evaluate_location(
     restricted_regions: tuple[str, ...] | None = None,
     outside_geo_spec: dict[str, list[str]] | None = None,
     perfil: dict | None = None,
-) -> tuple[bool, bool, str]:
-    """Retorna (allowed, cidade_restrita_presencial, label_formatado)."""
+) -> LocationEval:
+    """Avalia localidade/modelo e retorna LocationEval estruturado sem mutar dicionários."""
     raw_loc = str(loc_str or "").strip()
     raw_city = str(city or "").strip()
     raw_state = str(state or "").strip()
@@ -375,40 +378,76 @@ def _evaluate_location(
     if is_remote:
         model_label = "Remoto"
         label = f"{raw_loc} ({model_label})" if raw_loc and "remoto" not in loc_norm else (raw_loc or "Brasil (Remoto)")
-        return True, False, label
+        return LocationEval(allowed=True, is_restricted=False, label=label, job_type="remoto", reason="remote")
 
     model_label = "Híbrido" if is_hybrid else ("Presencial" if is_onsite else "")
+    job_type = "hibrido" if is_hybrid else ("presencial" if is_onsite else "indefinido")
     label = f"{raw_loc} ({model_label})" if (raw_loc and model_label and model_label.lower() not in loc_norm) else (raw_loc or model_label or "Não informado")
 
     reg_list = restricted_regions or ()
     if any(re.search(rf"\b{re.escape(reg)}\b", full_norm) for reg in reg_list if reg):
-        return False, True, label
+        return LocationEval(allowed=False, is_restricted=True, label=label, job_type=job_type, reason="restricted_region")
 
     cities = allowed_cities or ()
     neighborhoods = allowed_neighborhoods or ()
     if not cities and not neighborhoods:
-        return True, False, label
+        return LocationEval(allowed=True, is_restricted=False, label=label, job_type=job_type, reason="unrestricted")
 
     first_seg = city_norm or norm_text(re.split(r"[,/|–—-]", raw_loc)[0])
     first_seg = re.sub(r"\s*\(.*?\)\s*", " ", first_seg).strip()
 
     if not first_seg or first_seg in ("brazil", "brasil", "nao informado"):
-        return False, False, label
+        return LocationEval(allowed=False, is_restricted=False, label=label, job_type=job_type, reason="unspecified_location")
 
     if cities and any(re.search(rf"\b{re.escape(c)}\b", first_seg) for c in cities):
-        return True, False, label
+        return LocationEval(allowed=True, is_restricted=False, label=label, job_type=job_type, reason="allowed_city")
 
     if neighborhoods and any(re.search(rf"\b{re.escape(nb)}\b", first_seg) for nb in neighborhoods):
         rest_loc = norm_text(f"{raw_state} {' '.join(re.split(r'[,/|–—-]', raw_loc)[1:])}")
         geo_spec = outside_geo_spec if outside_geo_spec is not None else (rules.build_outside_geo_spec(perfil) if perfil else None)
         if geo_spec is not None:
             if rules.matches_outside_geo(rest_loc, geo_spec) and not any(c in rest_loc for c in cities):
-                return False, False, label
+                return LocationEval(allowed=False, is_restricted=False, label=label, job_type=job_type, reason="outside_geo")
         elif KNOWN_EXTERNAL_STATES_RE.search(rest_loc) and not any(c in rest_loc for c in cities):
-            return False, False, label
-        return True, False, label
+            return LocationEval(allowed=False, is_restricted=False, label=label, job_type=job_type, reason="outside_state")
+        return LocationEval(allowed=True, is_restricted=False, label=label, job_type=job_type, reason="allowed_neighborhood")
 
-    return False, False, label
+    return LocationEval(allowed=False, is_restricted=False, label=label, job_type=job_type, reason="outside_allowed_cities")
+
+
+def _evaluate_location(
+    loc_str: str,
+    workplace_type: str = "",
+    is_remote_flag: bool = False,
+    city: str = "",
+    state: str = "",
+    allowed_cities: tuple[str, ...] | None = None,
+    allowed_neighborhoods: tuple[str, ...] | None = None,
+    restricted_regions: tuple[str, ...] | None = None,
+    outside_geo_spec: dict[str, list[str]] | None = None,
+    perfil: dict | None = None,
+) -> tuple[bool, bool, str]:
+    """Retorna (allowed, cidade_restrita_presencial, label_formatado)."""
+    ev = evaluate_location_detail(
+        loc_str,
+        workplace_type=workplace_type,
+        is_remote_flag=is_remote_flag,
+        city=city,
+        state=state,
+        allowed_cities=allowed_cities,
+        allowed_neighborhoods=allowed_neighborhoods,
+        restricted_regions=restricted_regions,
+        outside_geo_spec=outside_geo_spec,
+        perfil=perfil,
+    )
+    return ev.allowed, ev.is_restricted, ev.label
+
+
+def _safe_load_cv_cfg() -> dict[str, Any] | None:
+    try:
+        return project_common.load_curriculo_base()
+    except FileNotFoundError:
+        return None
 
 
 def _compute_heuristic_score(
@@ -418,53 +457,19 @@ def _compute_heuristic_score(
     desc_missing: bool = False,
     rejected_company: bool = False,
     avoided_nb: bool = False,
+    cv_cfg: dict[str, Any] | None = None,
+    feedback_rules: scoring.FeedbackRules | None = None,
 ) -> int:
-    title_norm = norm_text(job.get("cargo", ""))
-    desc_norm = norm_text(job.get("descricao", ""))
-    loc = norm_text(job.get("localidade_modelo", ""))
-
-    score = 45
-    filtros = (perfil or {}).get("filtros_linkedin", {})
-    frentes = (perfil or {}).get("frentes") or []
-
-    matched_title_kws = 0
-    matched_desc_kws = 0
-    for f in frentes:
-        for kw in _frente_keywords(f):
-            if re.search(rf"\b{re.escape(kw)}", title_norm):
-                matched_title_kws += 1
-            elif re.search(rf"\b{re.escape(kw)}", desc_norm):
-                matched_desc_kws += 1
-
-    score += min(28, matched_title_kws * 12)
-    score += min(12, matched_desc_kws * 4)
-
-    for bonus_kw in _norm_list(filtros.get("palavras_bonus_titulo")):
-        if bonus_kw in title_norm:
-            score += 8
-    for pen_kw in _norm_list(filtros.get("palavras_penalidade_titulo")):
-        if re.search(rf"(?<!\w){re.escape(pen_kw)}(?!\w)", title_norm) if len(pen_kw) <= 4 else (pen_kw in title_norm):
-            score -= 12
-    for bonus_kw in _norm_list(filtros.get("palavras_bonus_descricao")):
-        if bonus_kw in desc_norm or bonus_kw in title_norm:
-            score += 5
-
-    nivel = norm_text(filtros.get("nivel") or "")
-    if nivel and re.search(rf"\b{re.escape(nivel)}\b", title_norm):
-        score += 10
-
-    if "remoto" in loc or "hibrido" in loc:
-        score += 7
-    if len(job.get("descricao", "")) >= 120:
-        score += 6
-
-    if desc_missing:
-        score -= 18
-    if rejected_company:
-        score -= 10
-    if avoided_nb:
-        score -= 20
-    return max(0, min(100, score))
+    breakdown = scoring.score_job(
+        job,
+        perfil,
+        cv_cfg=cv_cfg,
+        feedback_rules=feedback_rules,
+        desc_missing=desc_missing,
+        rejected_company=rejected_company,
+        avoided_nb=avoided_nb,
+    )
+    return breakdown.score
 
 
 def filter_and_dedupe(
@@ -474,8 +479,11 @@ def filter_and_dedupe(
     seen_fps: set[str],
     stats: dict,
     feedback: dict[str, Any] | None = None,
+    cv_cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     cv_map = _frente_cv_map(perfil)
+    effective_cv = cv_cfg if cv_cfg is not None else _safe_load_cv_cfg()
+    fb_rules = scoring.extract_feedback_rules(feedback or {})
     filtros = perfil.get("filtros_linkedin", {})
     excluir_temp = bool(filtros.get("excluir_temporario", True))
     excluir_pcd = bool(filtros.get("excluir_exclusiva_pcd", False))
@@ -484,9 +492,13 @@ def filter_and_dedupe(
     exclude_pj = ("pj" in excluded_contracts) or ("pessoa juridica" in excluded_contracts)
     exclude_weekends = bool(filtros.get("excluir_finais_de_semana", True))
     avoided_neighborhoods = _get_avoided_neighborhoods(perfil)
-    rejected_companies = _extract_rejected_companies(feedback or {})
+    rejected_companies = fb_rules.rejected_companies or _extract_rejected_companies(feedback or {})
 
     ordered = sorted(raw_jobs, key=lambda j: SOURCE_PRIORITY.get(j.get("fonte", ""), 99))
+    allowed_cities = _get_allowed_cities(perfil)
+    allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
+    restricted_regions = _get_restricted_regions(perfil)
+    outside_geo_spec = _get_outside_geo_spec(perfil)
 
     accepted: list[dict[str, Any]] = []
     batch_ids: set[str] = set()
@@ -495,9 +507,21 @@ def filter_and_dedupe(
     for job in ordered:
         jid = job["job_id"]
         fp = tracker.job_fingerprint(job["empresa"], job["cargo"])
-        job_type = str(job.pop("_job_type", "") or "")
-        loc_allowed = bool(job.pop("_loc_allowed", True))
-        loc_restrita = bool(job.pop("_loc_restrita", False))
+        job_type = str(job.get("tipo_vaga") or job.pop("_job_type", "") or "")
+        if "_loc_allowed" in job or "_loc_restrita" in job:
+            loc_allowed = bool(job.pop("_loc_allowed", True))
+            loc_restrita = bool(job.pop("_loc_restrita", False))
+        else:
+            loc_ev = evaluate_location_detail(
+                str(job.get("localidade_modelo") or ""),
+                allowed_cities=allowed_cities,
+                allowed_neighborhoods=allowed_neighborhoods,
+                restricted_regions=restricted_regions,
+                outside_geo_spec=outside_geo_spec,
+                perfil=perfil,
+            )
+            loc_allowed = loc_ev.allowed
+            loc_restrita = loc_ev.is_restricted
 
         if jid in seen_ids or (fp and fp in seen_fps):
             stats["skipped_seen"] += 1
@@ -560,13 +584,15 @@ def filter_and_dedupe(
         full_nb_norm = norm_text(f"{job.get('cargo', '')} {job.get('localidade_modelo', '')} {job.get('descricao', '')}")
         avoided_nb = bool(avoided_neighborhoods) and (not is_remote) and any(nb in full_nb_norm for nb in avoided_neighborhoods)
 
-        alertas: list[str] = []
-        if desc_missing:
-            alertas.append("Sem descrição coletada — validar regime/jornada/requisitos no link")
-        if rejected_comp:
-            alertas.append("Empresa já rejeitada anteriormente")
-        if avoided_nb:
-            alertas.append("Menção a bairro evitado configurado no perfil")
+        breakdown = scoring.score_job(
+            job,
+            perfil,
+            cv_cfg=effective_cv,
+            feedback_rules=fb_rules,
+            desc_missing=desc_missing,
+            rejected_company=rejected_comp,
+            avoided_nb=avoided_nb,
+        )
 
         job["frente"] = frente
         job["cv_pdf"] = cv_map.get(frente, job.get("cv_pdf", ""))
@@ -576,14 +602,11 @@ def filter_and_dedupe(
         job["fim_de_semana_trecho"] = wk_trecho
         job["cidade_restrita_presencial"] = False
         job["descricao_ausente"] = desc_missing
-        job["alerta_triagem"] = alertas
-        job["score_heuristico"] = _compute_heuristic_score(
-            job,
-            perfil,
-            desc_missing=desc_missing,
-            rejected_company=rejected_comp,
-            avoided_nb=avoided_nb,
-        )
+        job["alerta_triagem"] = breakdown.alerta_triagem
+        job["score_heuristico"] = breakdown.score
+        job["score_breakdown"] = breakdown.to_dict()
+        if breakdown.obs_fragment:
+            job["observacoes"] = scoring.merge_score_observation(str(job.get("observacoes") or ""), breakdown.obs_fragment)
 
         batch_ids.add(jid)
         if fp:

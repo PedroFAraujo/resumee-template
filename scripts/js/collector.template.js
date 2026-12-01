@@ -192,8 +192,35 @@ async (page) => {
 
   // Verificar sessão em aba limpa para evitar conflito com navegações anteriores
   const context = page.context();
-  const checkTab = await context.newPage();
+  const companySitesCache = Object.assign({}, INPUT.companySitesCache || {});
+  const discoveredCompanySites = {};
+  const normCompanyKey = (name) => norm(name)
+    .replace(/\b(s\s*\/\s*a|ltda|eireli|epp|me|holding|participacoes|inc|corp|llc)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const rejFeedback = INPUT.rejectedFeedback || {};
+  const rejectedCompanySet = new Set((rejFeedback.companies || []).map(normCompanyKey).filter(Boolean));
+  const rejectedPenaltyRegexes = (rejFeedback.penaltyTerms || []).map(norm).filter(Boolean).map(t => new RegExp(`(?<!\\w)${escapeRe(t)}(?!\\w)`));
+  const blockedResourceTypes = new Set(['image', 'font', 'media']);
+  const routeHandler = async (route) => {
+    try {
+      const reqType = route.request().resourceType();
+      if (blockedResourceTypes.has(reqType)) {
+        await route.abort();
+        return;
+      }
+    } catch {
+      // ignora erro de inspeção de request
+    }
+    await route.continue().catch(() => {});
+  };
+  const routeEnabled = typeof context.route === 'function';
+  if (routeEnabled) {
+    await context.route('**/*', routeHandler).catch(() => {});
+  }
+  let checkTab;
   try {
+    checkTab = await context.newPage();
     await checkTab.goto('https://www.linkedin.com/jobs/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(async () => {
       await checkTab.waitForTimeout(1500);
     });
@@ -201,10 +228,16 @@ async (page) => {
     const curUrl = checkTab.url();
     if (curUrl.includes('/login') || curUrl.includes('/uas/login') || curUrl.includes('authwall') || curUrl.includes('checkpoint') || curUrl.includes('challenge')) {
       await checkTab.close().catch(() => {});
-      return { loggedIn: false, url: curUrl, jobs: [] };
+      if (routeEnabled && typeof context.unroute === 'function') {
+        await context.unroute('**/*', routeHandler).catch(() => {});
+      }
+      return { loggedIn: false, url: curUrl, jobs: [], discoveredCompanySites };
     }
   } catch (err) {
-    await checkTab.close().catch(() => {});
+    if (checkTab) await checkTab.close().catch(() => {});
+    if (routeEnabled && typeof context.unroute === 'function') {
+      await context.unroute('**/*', routeHandler).catch(() => {});
+    }
     throw err;
   }
 
@@ -325,6 +358,7 @@ async (page) => {
           continue;
         }
 
+        const compKey = normCompanyKey(detail.company);
         const topNorm = norm(`${item.card_text} ${detail.topText}`);
         const isRemoto = isRemoteText(topNorm);
         const isRestrictedCity = Boolean(restrictedCityRe && restrictedCityRe.test(topNorm) && !isRemoto);
@@ -333,6 +367,14 @@ async (page) => {
         const alertas = [];
         if (avoidedNb) {
           alertas.push('Menção a bairro evitado configurado no perfil');
+        }
+        const isRejectedComp = Boolean(compKey && rejectedCompanySet.has(compKey));
+        if (isRejectedComp) {
+          alertas.push('Empresa já rejeitada anteriormente');
+        }
+        const matchedRejTerm = rejectedPenaltyRegexes.find(rx => rx.test(norm(cargo)));
+        if (matchedRejTerm) {
+          alertas.push('Padrão recorrente em rejeições anteriores');
         }
 
         let fimDeSemanaTrecho = '';
@@ -347,8 +389,8 @@ async (page) => {
           }
         }
 
-        let siteEmpresa = 'Não informado';
-        if (detail.companyUrl && !detail.alreadyApplied && !detail.closed && !isPJ && !contratoExcluidoMatch && !isRestrictedCity && !exigeFimDeSemana) {
+        let siteEmpresa = (compKey && companySitesCache[compKey]) ? companySitesCache[compKey] : 'Não informado';
+        if (siteEmpresa === 'Não informado' && detail.companyUrl && !detail.alreadyApplied && !detail.closed && !isPJ && !contratoExcluidoMatch && !isRestrictedCity && !exigeFimDeSemana) {
           const compMatch = detail.companyUrl.match(/(https:\/\/www\.linkedin\.com\/company\/[^/?#]+)/);
           if (compMatch) {
             siteEmpresa = await tab.evaluate(async (aboutUrl) => {
@@ -366,6 +408,10 @@ async (page) => {
                 return 'Não informado';
               }
             }, `${compMatch[1]}/about/`).catch(() => 'Não informado');
+            if (compKey && siteEmpresa && siteEmpresa !== 'Não informado') {
+              companySitesCache[compKey] = siteEmpresa;
+              discoveredCompanySites[compKey] = siteEmpresa;
+            }
           }
         }
 
@@ -395,6 +441,7 @@ async (page) => {
           fim_de_semana_trecho: fimDeSemanaTrecho,
           cidade_restrita_presencial: isRestrictedCity,
           bairro_evitado_presencial: avoidedNb,
+          empresa_rejeitada: isRejectedComp,
           alerta_triagem: alertas,
           link_vaga: viewUrl,
           descricao: detail.desc,
@@ -572,10 +619,13 @@ async (page) => {
       pendingOverflow = batches.flatMap(b => b.overflow);
     }
   } finally {
+    if (routeEnabled && typeof context.unroute === 'function') {
+      await context.unroute('**/*', routeHandler).catch(() => {});
+    }
     for (let i = 0; i < tabs.length; i++) {
       await tabs[i].close().catch(() => {});
     }
   }
 
-  return { loggedIn: true, stats, jobs: allJobs, pendingOverflow };
+  return { loggedIn: true, stats, jobs: allJobs, pendingOverflow, discoveredCompanySites };
 }

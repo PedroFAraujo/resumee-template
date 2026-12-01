@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+import datetime as dt
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import sys
 import tempfile
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PERFIL_EXAMPLE_PATH = BASE_DIR / "config" / "perfil_busca.example.json"
@@ -31,6 +32,7 @@ PERFIL_PATH = CONFIG_DIR / "perfil_busca.json"
 CURRICULO_BASE_PATH = CONFIG_DIR / "curriculo_base.json"
 FEEDBACK_PATH = CONFIG_DIR / "rejeicoes_feedback.json"
 HISTORICO_PATH = PLANILHAS_DIR / "historico_vagas.json"
+DB_PATH = PLANILHAS_DIR / "vagas.db"
 XLSX_PATH = PLANILHAS_DIR / "vagas_linkedin.xlsx"
 CSV_PATH = PLANILHAS_DIR / "vagas_linkedin.csv"
 ENV_PATH = BASE_DIR / ".env"
@@ -50,6 +52,7 @@ class ProfilePaths:
     curriculo_base_path: Path
     feedback_path: Path
     historico_path: Path
+    db_path: Path
     xlsx_path: Path
     csv_path: Path
     env_path: Path
@@ -60,7 +63,7 @@ def configure_profile(profile: str | None = None, profile_dir: str | Path | None
     """Configura caminhos do projeto para o perfil padrão (raiz) ou para um perfil isolado."""
     global PROFILE_NAME, PROFILE_DIR, CONFIG_DIR, CURRICULOS_DIR, PERSONALIZADOS_DIR
     global PLANILHAS_DIR, PLAYWRIGHT_DIR, PERFIL_PATH, CURRICULO_BASE_PATH
-    global FEEDBACK_PATH, HISTORICO_PATH, XLSX_PATH, CSV_PATH, ENV_PATH, EXTERNAL_JOBS_PATH
+    global FEEDBACK_PATH, HISTORICO_PATH, DB_PATH, XLSX_PATH, CSV_PATH, ENV_PATH, EXTERNAL_JOBS_PATH
 
     raw_dir = str(profile_dir or os.environ.get("RESUMEE_PROFILE_DIR", "") or "").strip()
     raw_name = str(profile or os.environ.get("RESUMEE_PROFILE", "") or "").strip()
@@ -90,6 +93,7 @@ def configure_profile(profile: str | None = None, profile_dir: str | Path | None
     CURRICULO_BASE_PATH = CONFIG_DIR / "curriculo_base.json"
     FEEDBACK_PATH = CONFIG_DIR / "rejeicoes_feedback.json"
     HISTORICO_PATH = PLANILHAS_DIR / "historico_vagas.json"
+    DB_PATH = PLANILHAS_DIR / "vagas.db"
     XLSX_PATH = PLANILHAS_DIR / "vagas_linkedin.xlsx"
     CSV_PATH = PLANILHAS_DIR / "vagas_linkedin.csv"
     ENV_PATH = pdir / ".env"
@@ -107,6 +111,7 @@ def configure_profile(profile: str | None = None, profile_dir: str | Path | None
         curriculo_base_path=CURRICULO_BASE_PATH,
         feedback_path=FEEDBACK_PATH,
         historico_path=HISTORICO_PATH,
+        db_path=DB_PATH,
         xlsx_path=XLSX_PATH,
         csv_path=CSV_PATH,
         env_path=ENV_PATH,
@@ -119,6 +124,7 @@ def configure_profile(profile: str | None = None, profile_dir: str | Path | None
         tracker_mod.XLSX_PATH = XLSX_PATH
         tracker_mod.CSV_PATH = CSV_PATH
         tracker_mod.HISTORICO_PATH = HISTORICO_PATH
+        tracker_mod.DB_PATH = DB_PATH
 
     prep_mod: Any = sys.modules.get("prepare_collector")
     if prep_mod is not None:
@@ -315,8 +321,41 @@ def get_linkedin_credentials(perfil: dict | None = None) -> tuple[str, str]:
     return ("" if is_placeholder(email) else email, "" if is_placeholder(password) else password)
 
 
-def build_pdf_download_url(raw_pdf: str, perfil: dict | None = None) -> tuple[str, str | None]:
-    """Retorna (rótulo, url) para link de download do PDF no GitHub Releases ou local."""
+def resolve_pdf_provider(perfil: dict | None = None) -> Literal["github", "gdrive", "local"]:
+    """Resolve o provedor de hospedagem de PDFs ('github', 'gdrive' ou 'local')."""
+    cfg = perfil or {}
+    hosp = cfg.get("hospedagem_pdf", {})
+    raw_prov = str(hosp.get("provedor") or "").strip().lower() if isinstance(hosp, dict) else ""
+    if raw_prov in ("github", "gdrive", "local"):
+        return raw_prov  # type: ignore[return-value]
+    gh_cfg = cfg.get("github", {})
+    if isinstance(gh_cfg, dict) and gh_cfg.get("habilitado") is False:
+        return "local"
+    return "github"
+
+
+def resolve_release_tag(
+    perfil: dict | None = None,
+    *,
+    ref_date: dt.date | None = None,
+) -> str:
+    """Resolve a tag de release do GitHub ('unica' por padrão legado, ou 'mensal' -> tag-YYYY-MM)."""
+    gh_cfg = (perfil or {}).get("github", {})
+    base_tag = str(gh_cfg.get("release_tag") or "curriculos").strip() or "curriculos"
+    strategy = str(gh_cfg.get("release_estrategia") or "unica").strip().lower()
+    if strategy == "mensal":
+        d = ref_date or dt.date.today()
+        return f"{base_tag}-{d:%Y-%m}"
+    return base_tag
+
+
+def build_pdf_download_url(
+    raw_pdf: str,
+    perfil: dict | None = None,
+    *,
+    job: dict[str, Any] | None = None,
+) -> tuple[str, str | None]:
+    """Retorna (rótulo, url) para download do PDF no provedor configurado ou local."""
     raw = str(raw_pdf or "").strip()
     if not raw:
         return "", None
@@ -324,12 +363,28 @@ def build_pdf_download_url(raw_pdf: str, perfil: dict | None = None) -> tuple[st
     if raw.startswith(("http://", "https://")):
         return f"Baixar {filename}", raw
 
-    gh_cfg = (perfil or {}).get("github", {})
-    if gh_cfg.get("habilitado") is False:
+    if isinstance(job, dict):
+        saved_url = str(job.get("pdf_download_url") or "").strip()
+        if saved_url.startswith(("http://", "https://")):
+            return f"Baixar {filename}", saved_url
+
+    provider = resolve_pdf_provider(perfil)
+    if provider == "local":
         return filename, None
 
-    repo = str(gh_cfg.get("repo") or "").strip()
-    tag = str(gh_cfg.get("release_tag") or "curriculos").strip()
+    if provider == "gdrive":
+        return filename, None
+
+    gh_cfg = (perfil or {}).get("github", {})
+    if isinstance(gh_cfg, dict) and gh_cfg.get("habilitado") is False:
+        return filename, None
+
+    repo = str(gh_cfg.get("repo") or "").strip() if isinstance(gh_cfg, dict) else ""
+    tag = (
+        str(job.get("pdf_release_tag") or "").strip()
+        if isinstance(job, dict)
+        else ""
+    ) or resolve_release_tag(perfil)
     if not repo or is_placeholder(repo):
         return filename, None
 

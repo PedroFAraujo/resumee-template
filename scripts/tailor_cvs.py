@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -16,6 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import common  # noqa: E402
 import generate_cvs  # noqa: E402
 import rules  # noqa: E402
+import storage  # noqa: E402
 import tracker  # noqa: E402
 
 
@@ -174,14 +177,12 @@ def build_experiences(vaga: dict, tags: list[str], cv_cfg: dict) -> list[dict]:
     return built
 
 
-def generate_for_job(
+def _prepare_cv_payload(
     job_id: str,
     vaga: dict,
     cv_cfg: dict,
-    page=None,
-    chrome_bin: str | None = None,
     out_dir: Path | None = None,
-) -> tuple[str, str]:
+) -> tuple[str, str, str, list[dict], Path]:
     tags = detect_tags(vaga, cv_cfg)
     subtitle = build_subtitle(vaga, tags, cv_cfg)
     summary = build_summary(vaga, tags, cv_cfg)
@@ -192,7 +193,18 @@ def generate_for_job(
     empresa_slug = common.slugify(vaga.get("Nome da Empresa") or "Empresa")
     target_dir = out_dir or common.PERSONALIZADOS_DIR
     pdf_path = target_dir / f"CV_{prefixo}_{empresa_slug}_{job_id}.pdf"
+    return subtitle, summary, skills, experiences, pdf_path
 
+
+def generate_for_job(
+    job_id: str,
+    vaga: dict,
+    cv_cfg: dict,
+    page: Any = None,
+    chrome_bin: str | None = None,
+    out_dir: Path | None = None,
+) -> tuple[str, str]:
+    subtitle, summary, skills, experiences, pdf_path = _prepare_cv_payload(job_id, vaga, cv_cfg, out_dir=out_dir)
     generate_cvs.render_one_page_pdf(
         cv_cfg,
         subtitle,
@@ -206,9 +218,87 @@ def generate_for_job(
     return job_id, str(pdf_path)
 
 
+async def _generate_batch_async(
+    targets: list[tuple[str, dict]],
+    cv_cfg: dict,
+    out_dir: Path,
+    *,
+    chrome_bin: str | None = None,
+    workers: int = 3,
+    run_id: str | None = None,
+    db_path: Path | None = None,
+    checkpoint: dict[str, Any] | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Gera lote de PDFs em paralelo usando 1 browser async_playwright e semáforo de abas."""
+    from playwright.async_api import async_playwright  # type: ignore
+
+    max_workers = max(1, min(4, int(workers)))
+    sem = asyncio.Semaphore(max_workers)
+    cp_lock = asyncio.Lock()
+    results: dict[str, str] = {}
+    failed: dict[str, str] = {}
+    cp_state: dict[str, Any] = checkpoint if checkpoint is not None else {"completed": {}}
+
+    async with async_playwright() as pw:
+        browser = (
+            await pw.chromium.launch(headless=True, executable_path=chrome_bin)
+            if chrome_bin
+            else await pw.chromium.launch(headless=True)
+        )
+        try:
+            async def _worker(jid: str, vaga: dict) -> None:
+                async with sem:
+                    page = await browser.new_page()
+                    try:
+                        subtitle, summary, skills, experiences, pdf_path = _prepare_cv_payload(
+                            jid,
+                            vaga,
+                            cv_cfg,
+                            out_dir=out_dir,
+                        )
+                        await generate_cvs.render_one_page_pdf_async(
+                            cv_cfg,
+                            subtitle,
+                            summary,
+                            skills,
+                            experiences,
+                            pdf_path,
+                            page=page,
+                        )
+                        pdf_str = str(pdf_path)
+                        results[jid] = pdf_str
+                        async with cp_lock:
+                            completed_map = cp_state.setdefault("completed", {})
+                            completed_map[jid] = pdf_str
+                            if run_id and db_path is not None:
+                                storage.update_run_checkpoint(run_id, cp_state, db_path)
+                    except Exception as exc:
+                        failed[jid] = str(exc)
+                    finally:
+                        await page.close()
+
+            await asyncio.gather(*(_worker(jid, v) for jid, v in targets))
+        finally:
+            await browser.close()
+
+    return results, failed
+
+
+def _resolve_run_db_path(perfil: dict | None, out_dir: Path) -> Path:
+    default_pers = common.BASE_DIR / "curriculos" / "personalizados"
+    if tracker.HISTORICO_PATH != common.HISTORICO_PATH or common.DB_PATH != (common.BASE_DIR / "planilhas" / "vagas.db"):
+        return tracker._effective_db_path(perfil)
+    if common.PERSONALIZADOS_DIR != default_pers and common.PROFILE_DIR == common.BASE_DIR:
+        return out_dir / "vagas.db"
+    return tracker._effective_db_path(perfil)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Gerar PDFs personalizados por vaga")
     parser.add_argument("--config", default=None, help="Caminho opcional para curriculo_base.json")
+    parser.add_argument("--workers", type=int, default=3, help="Abas paralelas para geração Playwright async (1 a 4)")
+    parser.add_argument("--no-export", action="store_true", help="Não regera XLSX/CSV ao final do lote")
+    parser.add_argument("--resume", action="store_true", help="Retoma geração interrompida usando checkpoint SQLite")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--all", action="store_true", help="Regerar para todas as vagas")
     group.add_argument("--missing", action="store_true", help="Gerar apenas para vagas sem PDF personalizado")
@@ -221,6 +311,17 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     data = tracker.load_historico()
     vagas = data.get("vagas", {})
+    db_path = _resolve_run_db_path(perfil, out_dir)
+
+    resumed_completed: dict[str, str] = {}
+    run_id = ""
+    if args.resume:
+        prev = storage.get_resumable_run("tailor_cvs", db_path)
+        if prev:
+            run_id = prev["run_id"]
+            raw_comp = (prev.get("checkpoint") or {}).get("completed") or {}
+            if isinstance(raw_comp, dict):
+                resumed_completed = {str(k): str(v) for k, v in raw_comp.items()}
 
     targets: list[tuple[str, dict]] = []
     if args.job_id:
@@ -229,6 +330,10 @@ def main() -> None:
         targets.append((args.job_id, vagas[args.job_id]))
     else:
         for job_id, vaga in vagas.items():
+            if args.resume and job_id in resumed_completed and common.resolve_path(resumed_completed[job_id]).exists():
+                if not vaga.get("Currículo Personalizado (PDF)"):
+                    vaga["Currículo Personalizado (PDF)"] = resumed_completed[job_id]
+                continue
             current = (vaga.get("Currículo Personalizado (PDF)") or "").strip()
             needs = args.all or not current or not common.resolve_path(current).exists()
             if needs:
@@ -239,37 +344,36 @@ def main() -> None:
         return
 
     print(f"Gerando {len(targets)} PDF(s) personalizado(s) em {out_dir}...")
+    if not run_id:
+        run_id = storage.start_run("tailor_cvs", db_path, checkpoint={"completed": dict(resumed_completed)})
+
+    cp_state: dict[str, Any] = {"completed": dict(resumed_completed)}
     results: dict[str, str] = {}
     failed: dict[str, str] = {}
     chrome_bin = common.find_chrome_bin()
 
     try:
-        from playwright.sync_api import sync_playwright  # type: ignore
+        from playwright.async_api import async_playwright  # type: ignore  # noqa: F401
+        has_async_pw = True
     except ImportError:
-        sync_playwright = None  # type: ignore
+        has_async_pw = False
 
-    if sync_playwright is not None:
-        with sync_playwright() as pw:
-            browser = (
-                pw.chromium.launch(headless=True, executable_path=chrome_bin)
-                if chrome_bin
-                else pw.chromium.launch(headless=True)
+    if has_async_pw:
+        results, failed = asyncio.run(
+            _generate_batch_async(
+                targets,
+                cv_cfg,
+                out_dir,
+                chrome_bin=chrome_bin,
+                workers=args.workers,
+                run_id=run_id,
+                db_path=db_path,
+                checkpoint=cp_state,
             )
-            try:
-                page = browser.new_page()
-                for jid, v in targets:
-                    try:
-                        if out_dir != common.PERSONALIZADOS_DIR:
-                            _, pdf_str = generate_for_job(jid, v, cv_cfg, page=page, chrome_bin=chrome_bin, out_dir=out_dir)
-                        else:
-                            _, pdf_str = generate_for_job(jid, v, cv_cfg, page=page, chrome_bin=chrome_bin)
-                        results[jid] = pdf_str
-                    except Exception as exc:
-                        failed[jid] = str(exc)
-            finally:
-                browser.close()
+        )
     else:
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        max_workers = max(1, min(4, int(args.workers)))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = {
                 (
                     pool.submit(generate_for_job, jid, v, cv_cfg, None, chrome_bin, out_dir)
@@ -283,6 +387,7 @@ def main() -> None:
                 try:
                     _, pdf_str = fut.result()
                     results[jid] = pdf_str
+                    cp_state["completed"][jid] = pdf_str
                 except Exception as exc:
                     failed[jid] = str(exc)
 
@@ -290,7 +395,17 @@ def main() -> None:
         for jid, pdf_str in results.items():
             vagas[jid]["Currículo Personalizado (PDF)"] = pdf_str
         tracker.save_historico(data)
-        tracker.export_tables(data)
+        if not args.no_export:
+            tracker.export_tables(data)
+
+    run_status = "ok" if not failed else ("partial" if results else "error")
+    storage.finish_run(
+        run_id,
+        run_status,
+        {"targets": len(targets), "generated": len(results), "failed": len(failed), "errors": list(failed.values())[:5]},
+        db_path,
+        checkpoint=cp_state,
+    )
 
     print(f"Sucesso: {len(results)}/{len(targets)} PDF(s) gerado(s) (1 página ATS cada) e planilhas atualizadas.")
     if failed:

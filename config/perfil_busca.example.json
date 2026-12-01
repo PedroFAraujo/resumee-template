@@ -147,14 +147,31 @@
     "titulo_planilha": "Vagas LinkedIn - Maria Oliveira",
     "spreadsheet_id": "",
     "spreadsheet_url": "",
-    "compartilhado_com": "candidato@exemplo.com"
+    "compartilhado_com": "candidato@exemplo.com",
+    "aba_metricas": false,
+    "motivos_rejeicao_rapidos": [
+      "Salário abaixo do esperado",
+      "Distância / modelo presencial",
+      "Requisito técnico ausente",
+      "Idioma exigido",
+      "Tipo de contrato (PJ/Temporário)",
+      "Escala / fins de semana",
+      "Empresa / setor não interessa"
+    ]
   },
   "github": {
     "habilitado": true,
     "usuario": "SEU_USUARIO_GITHUB",
     "repo": "SEU_USUARIO_GITHUB/meus-curriculos",
     "release_tag": "curriculos",
+    "release_estrategia": "mensal",
+    "upload_chunk_size": 20,
     "descricao_repo": "Currículos personalizados em PDF"
+  },
+  "hospedagem_pdf": {
+    "provedor": "github",
+    "gdrive_folder_id": "",
+    "gdrive_cli": "gdrive"
   },
   "frentes": [
     {
@@ -201,10 +218,12 @@
     }
   ],
   "fontes_externas": {
+    "liveness_cache_ttl_horas": 12,
     "gupy_portal": {
       "habilitado": true,
       "estados": ["São Paulo"],
       "incluir_remoto": true,
+      "max_pages": 3,
       "termos": [
         { "termo": "Analista de Operações", "frente": "Operações e Processos" },
         { "termo": "Analista de Processos", "frente": "Operações e Processos" },
@@ -230,6 +249,7 @@
       "habilitado": true,
       "localidades": ["São Paulo - SP"],
       "incluir_remoto": true,
+      "max_pages": 3,
       "termos": [
         { "termo": "Operações", "frente": "Operações e Processos" },
         { "termo": "Processos", "frente": "Operações e Processos" },
@@ -287,6 +307,7 @@
     "planilha_xlsx": "planilhas/vagas_linkedin.xlsx",
     "planilha_csv": "planilhas/vagas_linkedin.csv",
     "historico_json": "planilhas/historico_vagas.json",
+    "db_sqlite": "planilhas/vagas.db",
     "personalizados_dir": "curriculos/personalizados"
   }
 }

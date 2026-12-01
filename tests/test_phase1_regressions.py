@@ -126,7 +126,8 @@ class TestTrackerHardening(unittest.TestCase):
                     }
                 }
                 tracker.save_historico(data)
-                self.assertTrue(hist_path.exists())
+                self.assertTrue(hist_path.with_name("vagas.db").exists())
+                self.assertEqual(tracker.load_historico()["vagas"]["1"]["Nome da Empresa"], "=1+1")
                 if tracker.Workbook is not None:
                     tracker.export_tables(data)
                     csv_txt = csv_path.read_text(encoding="utf-8-sig")

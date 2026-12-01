@@ -159,7 +159,10 @@ class TestTracker(unittest.TestCase):
         self.assertEqual(len(tracker.COLUMNS), 18)
         self.assertEqual(tracker.COLUMNS[-1], "Origem")
         self.assertEqual(len(tracker.COLUMN_WIDTHS), 18)
-        self.assertEqual(len(gsheets_sync.COL_WIDTHS_PX), 18)
+        self.assertEqual(len(gsheets_sync.SHEET_COLUMNS), 19)
+        self.assertEqual(gsheets_sync.SHEET_COLUMNS[:18], tracker.COLUMNS)
+        self.assertEqual(gsheets_sync.SHEET_COLUMNS[-1], "Job ID")
+        self.assertEqual(len(gsheets_sync.COL_WIDTHS_PX), 19)
 
         perfil = json.loads(PERFIL_EXAMPLE_PATH.read_text(encoding="utf-8"))
         _, row = tracker.normalize_row(

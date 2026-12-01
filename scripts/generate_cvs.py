@@ -570,6 +570,45 @@ def render_one_page_pdf(
     raise AssertionError(f"{pdf_path.name} excedeu 1 página mesmo após ajuste de escala.")
 
 
+async def render_one_page_pdf_async(
+    cfg: dict,
+    subtitle: str,
+    summary: str,
+    skills: str,
+    experiences: list[dict],
+    pdf_path: Path,
+    *,
+    page: Any,
+) -> None:
+    """Versão assíncrona de render_one_page_pdf para paralelização controlada em lote."""
+    try:
+        await page.emulate_media(media="print")
+    except AttributeError:
+        pass
+
+    for scale in (0, 1, 2):
+        html_str = render_html(cfg, subtitle, summary, skills, experiences, scale=scale)
+        w_px, h_px = SCALE_A4_BOX_PX[scale]
+        try:
+            await page.set_viewport_size({"width": w_px, "height": h_px})
+        except AttributeError:
+            pass
+        await page.set_content(html_str, wait_until="load")
+        if scale < 2:
+            try:
+                scroll_h = await page.evaluate("() => Math.ceil(document.documentElement.scrollHeight)")
+            except AttributeError:
+                scroll_h = None
+            if isinstance(scroll_h, (int, float)) and scroll_h > (h_px + 8):
+                continue
+        await page.pdf(path=str(pdf_path), prefer_css_page_size=True, print_background=True)
+
+        if verify_pdf(pdf_path, cfg):
+            return
+
+    raise AssertionError(f"{pdf_path.name} excedeu 1 página mesmo após ajuste de escala.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Gera currículos mestres (MD, DOCX e PDF de 1 página).")
     parser.add_argument("--config", default=None, help="Caminho opcional para curriculo_base.json")

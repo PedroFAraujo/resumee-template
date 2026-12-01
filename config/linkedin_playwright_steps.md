@@ -6,6 +6,7 @@ Guia de seletores, URLs, conectores externos e fluxo otimizado para executar a r
 
 ## 0. Pré-requisito de Upload de PDF e Output
 - Em `~/.gemini/config/mcp_config.json`, o servidor `playwright` deve apontar `--output-dir <CAMINHO_DO_PROJETO>/.playwright-mcp` e incluir `--allow-unrestricted-file-access`.
+- **Multi-perfil (`--profile <nome>`):** para evitar conflito de sessão/cookies do LinkedIn entre perfis, configure um `--user-data-dir <CAMINHO_DO_PROJETO>/.browser_profile/<nome>` e `--output-dir <CAMINHO_DO_PROJETO>/.playwright-mcp/profiles/<nome>` dedicados por perfil no `mcp_config.json`.
 
 ## 1. Sincronização Inicial + Coleta Externa + Coleta LinkedIn em Lote
 1. Importar para a base local (`planilhas/historico_vagas.json`) as vagas que o usuário concluiu ou rejeitou no Google Sheets (exportando os motivos para `config/rejeicoes_feedback.json`), preparar o coletor LinkedIn e rodar o coletor externo multi-fontes (`Gupy`, `Pandapé`, `Sólides`, `Indeed`, `Glassdoor`, `Google Jobs`, `Adzuna`, `Jooble`) em paralelo:
@@ -41,10 +42,10 @@ Guia de seletores, URLs, conectores externos e fluxo otimizado para executar a r
    - **Regra de Data:** preencher `Data` com `data_coleta` (hoje `YYYY-MM-DD`, nunca `data_publicacao`) para garantir ordenação e inclusão correta no resumo diário.
 3. Gravar as vagas aprovadas em JSON temporário (inicialmente com `Status = "Pendente - Ação Manual"` para Easy Apply e `"Não Aplicado (Externo)"` para Externas) e rodar:
    ```bash
-   uv run --with openpyxl python3 scripts/tracker.py upsert --json <arquivo_tmp.json>
-   uv run --with playwright --with pypdf --with openpyxl python3 scripts/tailor_cvs.py --missing
+   uv run --with openpyxl python3 scripts/tracker.py upsert --json <arquivo_tmp.json> --no-export --score
+   uv run --with playwright --with pypdf --with openpyxl python3 scripts/tailor_cvs.py --missing --workers 3 --no-export
    ```
-   Assim todas as vagas aprovadas já terão seu PDF personalizado de 1 página ATS pronto em `curriculos/personalizados/` antes do envio.
+   Assim todas as vagas aprovadas já terão compatibilidade calculada, `company_cache` aquecido no SQLite e seu PDF personalizado de 1 página ATS pronto em `curriculos/personalizados/` sem reescritas redundantes de XLSX/CSV.
 
 ## 4. Fluxo Rápido de Candidatura Simplificada (Easy Apply — 3 passos)
 Para cada vaga `Easy Apply` aprovada (com PDF personalizado já gerado e sem restrições de localidade/jornada):

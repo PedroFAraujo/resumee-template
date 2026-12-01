@@ -114,9 +114,48 @@
         }
       }
     },
+    "google_sheets": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "habilitado": { "type": "boolean" },
+        "conta_google": { "type": "string" },
+        "titulo_planilha": { "type": "string" },
+        "spreadsheet_id": { "type": "string" },
+        "spreadsheet_url": { "type": "string" },
+        "compartilhado_com": { "type": "string" },
+        "aba_metricas": { "type": "boolean" },
+        "motivos_rejeicao_rapidos": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "github": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "habilitado": { "type": "boolean" },
+        "usuario": { "type": "string" },
+        "repo": { "type": "string" },
+        "release_tag": { "type": "string" },
+        "release_estrategia": { "type": "string", "enum": ["unica", "mensal"] },
+        "upload_chunk_size": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "descricao_repo": { "type": "string" }
+      }
+    },
+    "hospedagem_pdf": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "provedor": { "type": "string", "enum": ["github", "gdrive", "local"] },
+        "gdrive_folder_id": { "type": "string" },
+        "gdrive_cli": { "type": "string" }
+      }
+    },
     "fontes_externas": {
       "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "properties": {
+        "liveness_cache_ttl_horas": { "type": "integer", "minimum": 0, "maximum": 720 }
+      }
     },
     "arquivos": {
       "type": "object",
@@ -125,6 +164,7 @@
         "planilha_xlsx": { "type": "string" },
         "planilha_csv": { "type": "string" },
         "historico_json": { "type": "string" },
+        "db_sqlite": { "type": "string" },
         "personalizados_dir": { "type": "string" }
       }
     }

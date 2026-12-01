@@ -50,18 +50,19 @@ flowchart LR
 - **Easy Apply Seguro (`easy_apply_open.js` e `run_easy_apply_finish.js`):**
   - Envia **exclusivamente `.pdf`** personalizado.
   - Preenche apenas perguntas seguras configuradas em `respostas_padrao` (ex.: início imediato) e **nunca inventa** salário, disponibilidade para viagens ou perguntas desconhecidas — pausando e marcando como `Pendente - Ação Manual`.
-- **Planilha Local + Google Sheets Bidirecional (`tracker.py`, `gsheets_sync.py`, `sheets_auto_move.gs`):**
-  - Mantém `vagas_linkedin.xlsx`, `vagas_linkedin.csv` (UTF-8 BOM) e 4 abas no Google Sheets com 18 colunas (incluindo a Coluna R **`Origem`**, inferida automaticamente para `LinkedIn`, `Gupy`, `Pandapé`, `Sólides`, `Indeed`, `Glassdoor`, `Vagas.com`, `Catho` etc.), larguras ampliadas e quebra de linha (`WRAP`) nos campos de texto (preservando `CLIP` nas colunas de URL):
+- **Planilha Local + Google Sheets Bidirecional Incremental (`tracker.py`, `storage.py`, `gsheets_sync.py`, `sheets_auto_move.gs`):**
+  - Persistência transacional em **SQLite WAL** (`planilhas/vagas.db`, com migração automática na primeira leitura se existir `historico_vagas.json` legado), checkpoints (`--resume`), telemetria de execução (`runs`) e flag `--no-export` para evitar reescritas intermediárias de `.xlsx`/`.csv`.
+  - Mantém `vagas_linkedin.xlsx`, `vagas_linkedin.csv` (UTF-8 BOM, 18 colunas `A–R`) e 4 abas no Google Sheets com a Coluna R **`Origem`** + Coluna S oculta **`Job ID`** para sincronização incremental sem wipe destrutivo (preservando `Observações` manuais e reversões de status) e dropdown móvel na Coluna Q (`Motivo da Rejeição`), além de aba opt-in **`Métricas`** (`google_sheets.aba_metricas: true`):
     1. `Pendentes e Novas`
     2. `Histórico (Aplicadas)`
     3. `Histórico (Rejeitadas)`
     4. `Legenda`
   - **Apps Script (`sheets_auto_move.gs`):** ao marcar **Concluído** (Coluna A), pinta a linha de verde e move para `Histórico (Aplicadas)`; ao marcar **Rejeitado** (Coluna B), abre um **modal** perguntando o motivo, pinta de vermelho, grava na Coluna Q (`Motivo da Rejeição`) e move para `Histórico (Rejeitadas)`.
-  - **Aprendizado contínuo:** antes da próxima busca, `gsheets_sync.py pull` exporta os motivos para `config/rejeicoes_feedback.json` para evitar vagas similares no futuro.
-- **Hospedagem de PDFs no GitHub Releases (`upload_pdfs_release.py`):**
-  - Faz upload incremental apenas dos PDFs novos e gera links diretos de download na coluna `Currículo Personalizado (PDF)` da planilha. *(Opcional: pode ser desabilitado no JSON).*
-- **Resumo Diário por E-mail (`send_report.py`):**
-  - Envia e-mail em Markdown com os contadores do dia, detalhamento **`Por origem:`** (Easy Apply, Externo Gupy, Pandapé, Sólides, Indeed etc.), lista de vagas aplicadas/pendentes e link da planilha online (sem anexos pesados). *(Opcional: pode ser desabilitado no JSON).*
+  - **Aprendizado contínuo & Scoring Explicável (`scoring.py`):** antes da próxima busca, `gsheets_sync.py pull` exporta os motivos para `config/rejeicoes_feedback.json`; o motor cruza cada vaga com `curriculo_base.json` + penalidades estruturadas de feedback, preenchendo `Compatibilidade (%)` e resumo de match/gaps em `Observações`.
+- **Hospedagem de PDFs Escalável e Privada (`upload_pdfs_release.py`):**
+  - Suporta particionamento mensal no GitHub Releases (`release_estrategia: "mensal"` -> `curriculos-YYYY-MM`), upload em lotes (`upload_chunk_size: 20`) com retry, provedor privado via Google Drive (`hospedagem_pdf.provedor: "gdrive"`) ou operação estritamente local (`"local"` / `github.habilitado: false`).
+- **Resumo Diário Enriquecido & Analytics (`send_report.py`, `resumee metrics`):**
+  - Envia e-mail em Markdown com contadores do dia, detalhamento **`Por origem:`**, **Top 5 Vagas Externas**, **Saúde dos Conectores** (última execução) e **Fila Pendente Acumulada**, além de funil completo no terminal via `uv run resumee metrics`.
 
 ---
 
@@ -184,7 +185,8 @@ Certifique-se de preencher `github.usuario` e `github.repo` em `config/perfil_bu
 2. Abra a planilha criada no navegador e vá em **Extensões → Apps Script**.
 3. Cole o conteúdo completo de [`scripts/sheets_auto_move.gs`](scripts/sheets_auto_move.gs) e salve.
 4. No seletor de funções no topo do editor, escolha **`instalarAutomacao`** e clique em **Executar** (autorize as permissões na primeira vez).
-5. Pronto! Marcar **Concluído** move a vaga em verde para `Histórico (Aplicadas)` e marcar **Rejeitado** abre o modal de motivo e move em vermelho para `Histórico (Rejeitadas)`.
+5. **Deploy opcional via CLI (`clasp`):** caso utilize [`@google/clasp`](https://github.com/google/clasp), copie `.clasp.json.example` para `.clasp.json`, preencha `scriptId` e publique com `npx @google/clasp push`.
+6. Pronto! Marcar **Concluído** move a vaga em verde para `Histórico (Aplicadas)` e marcar **Rejeitado** abre o modal (ou dropdown rápido no mobile na Coluna Q) e move em vermelho para `Histórico (Rejeitadas)`.
 
 ### 8. Configurar Playwright MCP e instalar a Skill no Antigravity
 
@@ -249,11 +251,12 @@ uv run resumee build-cvs
 uv run resumee prepare
 uv run --extra jobspy resumee collect-external --verify-links
 
-# Tracker, personalização de PDFs, GitHub Releases, Sheets e relatório
+# Tracker, personalização paralela de PDFs, hospedagem, Sheets incremental, métricas e relatório
 uv run resumee tracker stats
-uv run resumee tailor --missing
+uv run resumee metrics --json
+uv run resumee tailor --missing --workers 3 --no-export
 uv run resumee upload-pdfs
-uv run resumee sync pull
+uv run resumee sync pull --no-export
 uv run resumee sync push
 uv run resumee report --dry-run
 
@@ -290,6 +293,7 @@ Você pode criar uma cópia separada do repositório **ou** usar perfis isolados
 2. Preencha `profiles/ana/config/perfil_busca.json`, `profiles/ana/config/curriculo_base.json` e `profiles/ana/.env` (suporta `idioma_html`: `pt-BR`, `en-US` ou `es`).
 3. Valide com `uv run resumee --profile ana doctor`.
 4. Opcionalmente, instale uma skill dedicada com `python3 scripts/setup.py --profile ana --install-skill --skill-name linkedin_ana`.
+5. **Isolamento de sessão do Playwright MCP por perfil (`BI-4`):** quando operar contas distintas do LinkedIn no mesmo computador, configure entradas separadas no `~/.gemini/config/mcp_config.json` apontando `--user-data-dir <PROJETO>/.browser_profile/<perfil>` e `--output-dir <PROJETO>/.playwright-mcp/profiles/<perfil>` para evitar mistura de cookies entre candidatos.
 
 ---
 

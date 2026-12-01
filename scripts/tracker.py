@@ -28,11 +28,14 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import common  # noqa: E402
 import rules  # noqa: E402
+import scoring  # noqa: E402
+import storage  # noqa: E402
 
 PLANILHAS_DIR = common.PLANILHAS_DIR
 XLSX_PATH = PLANILHAS_DIR / "vagas_linkedin.xlsx"
 CSV_PATH = PLANILHAS_DIR / "vagas_linkedin.csv"
 HISTORICO_PATH = common.HISTORICO_PATH
+DB_PATH = common.DB_PATH
 
 COLUMNS = [
     "Concluído",
@@ -210,6 +213,15 @@ def _effective_historico_path(perfil: dict | None = None) -> Path:
     return common.resolve_profile_file(cfg, "historico_json", common.HISTORICO_PATH)
 
 
+def _effective_db_path(perfil: dict | None = None) -> Path:
+    if HISTORICO_PATH != common.HISTORICO_PATH:
+        return HISTORICO_PATH.with_name("vagas.db")
+    if DB_PATH != common.DB_PATH:
+        return DB_PATH
+    cfg = perfil if perfil is not None else common.load_perfil(required=False)
+    return common.resolve_profile_file(cfg, "db_sqlite", common.DB_PATH)
+
+
 def _effective_export_paths(perfil: dict | None = None) -> tuple[Path, Path]:
     cfg = perfil if perfil is not None else common.load_perfil(required=False)
     xlsx_p = XLSX_PATH if XLSX_PATH != common.XLSX_PATH else common.resolve_profile_file(cfg, "planilha_xlsx", common.XLSX_PATH)
@@ -217,15 +229,16 @@ def _effective_export_paths(perfil: dict | None = None) -> tuple[Path, Path]:
     return xlsx_p, csv_p
 
 
-def load_historico() -> dict:
-    hist_path = _effective_historico_path()
-    hist_path.parent.mkdir(parents=True, exist_ok=True)
-    if not hist_path.exists():
-        return {"vagas": {}}
-    data = json.loads(hist_path.read_text(encoding="utf-8"))
-    if "vagas" not in data or not isinstance(data["vagas"], dict):
-        data = {"vagas": {}}
-    return data
+def load_historico(
+    *,
+    db_path: Path | None = None,
+    legacy_json_path: Path | None = None,
+) -> dict:
+    hist_path = legacy_json_path if legacy_json_path is not None else _effective_historico_path()
+    target_db = db_path if db_path is not None else (
+        legacy_json_path.with_name("vagas.db") if legacy_json_path is not None else _effective_db_path()
+    )
+    return storage.load_all_jobs(target_db, legacy_json_path=hist_path)
 
 
 def sanitize_spreadsheet_text(val: object) -> object:
@@ -243,10 +256,9 @@ def sanitize_spreadsheet_text(val: object) -> object:
     return val
 
 
-def save_historico(data: dict) -> None:
-    hist_path = _effective_historico_path()
-    hist_path.parent.mkdir(parents=True, exist_ok=True)
-    common.atomic_write_json(hist_path, data)
+def save_historico(data: dict, *, db_path: Path | None = None) -> None:
+    target_db = db_path if db_path is not None else _effective_db_path()
+    storage.save_all_jobs(data, target_db)
 
 
 def infer_origem(tipo_candidatura: str, link_vaga: str = "", observacoes: str = "") -> str:
@@ -406,7 +418,7 @@ def _populate_jobs_sheet(ws, sheet_rows: list[dict], styles: dict, perfil: dict)
             elif col_name == "Currículo Personalizado (PDF)":
                 val = str(cell.value or "").strip()
                 if val.endswith(".pdf"):
-                    label, download_url = common.build_pdf_download_url(val, perfil)
+                    label, download_url = common.build_pdf_download_url(val, perfil, job=r)
                     cell.value = label
                     if download_url:
                         cell.hyperlink = download_url
@@ -534,7 +546,24 @@ def cmd_check_seen(job_id: str, url: str | None) -> None:
     print(json.dumps({"job_id": target_id, "seen": seen}, ensure_ascii=False))
 
 
-def cmd_upsert(json_input: str) -> None:
+def _load_optional_cv_and_feedback(perfil: dict | None = None) -> tuple[dict | None, scoring.FeedbackRules]:
+    cv_cfg = None
+    try:
+        cv_cfg = common.load_curriculo_base()
+    except FileNotFoundError:
+        cv_cfg = None
+
+    fb_path = common.FEEDBACK_PATH
+    fb_data: dict = {}
+    if fb_path.exists():
+        try:
+            fb_data = json.loads(fb_path.read_text(encoding="utf-8"))
+        except Exception:
+            fb_data = {}
+    return cv_cfg, scoring.extract_feedback_rules(fb_data)
+
+
+def cmd_upsert(json_input: str, no_export: bool = False, auto_score: bool = False) -> None:
     raw = json_input
     if not json_input.lstrip().startswith(("{", "[")):
         p = Path(json_input)
@@ -544,10 +573,23 @@ def cmd_upsert(json_input: str) -> None:
         except OSError:
             pass
     payload = json.loads(raw)
-    items = payload if isinstance(payload, list) else [payload]
+    discovered_sites: dict[str, str] = {}
+    if isinstance(payload, dict) and isinstance(payload.get("jobs"), list):
+        items = payload["jobs"]
+        raw_disc = payload.get("discoveredCompanySites")
+        if isinstance(raw_disc, dict):
+            discovered_sites = {
+                normalize_company_name(str(k)) or str(k).strip().lower(): str(v).strip()
+                for k, v in raw_disc.items()
+            }
+    elif isinstance(payload, list):
+        items = payload
+    else:
+        items = [payload]
 
-    data = load_historico()
     perfil = common.load_perfil(required=False)
+    cv_cfg, fb_rules = _load_optional_cv_and_feedback(perfil)
+    data = load_historico()
     dedup_days = int(perfil.get("filtros_linkedin", {}).get("janela_dedup_dias") or 30)
     active_fps = rules.active_seen_fingerprints(
         data["vagas"],
@@ -556,8 +598,27 @@ def cmd_upsert(json_input: str) -> None:
     )
 
     added, updated, skipped_duplicates = 0, 0, 0
+    company_sites_to_cache: dict[str, str] = dict(discovered_sites)
     for item in items:
         job_id, row = normalize_row(item)
+        site_emp = str(row.get("Link do Site da Empresa") or "").strip()
+        emp_key = normalize_company_name(row.get("Nome da Empresa", ""))
+        if emp_key and site_emp.startswith(("http://", "https://")):
+            company_sites_to_cache[emp_key] = site_emp
+
+        comp_str = str(row.get("Compatibilidade (%)") or "").strip()
+        if auto_score or not comp_str:
+            breakdown = scoring.score_job(
+                row,
+                perfil,
+                cv_cfg=cv_cfg,
+                feedback_rules=fb_rules,
+            )
+            if auto_score or not comp_str:
+                row["Compatibilidade (%)"] = breakdown.score
+            if breakdown.obs_fragment:
+                row["Observações"] = scoring.merge_score_observation(str(row.get("Observações") or ""), breakdown.obs_fragment)
+
         if job_id in data["vagas"]:
             updated += 1
             if not row["Currículo Personalizado (PDF)"]:
@@ -566,6 +627,10 @@ def cmd_upsert(json_input: str) -> None:
                 row["Motivo da Rejeição"] = data["vagas"][job_id].get("Motivo da Rejeição", "")
             if not row.get("Origem"):
                 row["Origem"] = data["vagas"][job_id].get("Origem", "")
+            if not row.get("pdf_download_url") and data["vagas"][job_id].get("pdf_download_url"):
+                row["pdf_download_url"] = data["vagas"][job_id]["pdf_download_url"]
+            if not row.get("pdf_release_tag") and data["vagas"][job_id].get("pdf_release_tag"):
+                row["pdf_release_tag"] = data["vagas"][job_id]["pdf_release_tag"]
         else:
             fp = job_fingerprint(row["Nome da Empresa"], row["Cargo"])
             if fp and fp in active_fps:
@@ -576,8 +641,11 @@ def cmd_upsert(json_input: str) -> None:
                 active_fps.add(fp)
         data["vagas"][job_id] = row
 
-    save_historico(data)
-    export_tables(data)
+    db_path = _effective_db_path(perfil)
+    save_historico(data, db_path=db_path)
+    cached_companies = storage.put_company_cache(company_sites_to_cache, db_path)
+    if not no_export:
+        export_tables(data)
     xlsx_path, csv_path = _effective_export_paths(perfil)
     print(
         json.dumps(
@@ -585,13 +653,169 @@ def cmd_upsert(json_input: str) -> None:
                 "added": added,
                 "updated": updated,
                 "skipped_duplicates": skipped_duplicates,
+                "cached_companies": cached_companies,
+                "exported": not no_export,
                 "total": len(data["vagas"]),
+                "db": str(db_path),
                 "xlsx": str(xlsx_path),
                 "csv": str(csv_path),
             },
             ensure_ascii=False,
         )
     )
+
+
+def cmd_import_company_cache(json_input: str) -> None:
+    raw = json_input
+    if not json_input.lstrip().startswith(("{", "[")):
+        p = Path(json_input)
+        if p.exists():
+            raw = p.read_text(encoding="utf-8")
+    payload = json.loads(raw)
+    raw_map = payload.get("discoveredCompanySites", payload) if isinstance(payload, dict) else {}
+    entries = {
+        (normalize_company_name(str(k)) or str(k).strip().lower()): str(v).strip()
+        for k, v in (raw_map.items() if isinstance(raw_map, dict) else [])
+    }
+    perfil = common.load_perfil(required=False)
+    db_path = _effective_db_path(perfil)
+    saved = storage.put_company_cache(entries, db_path)
+    print(json.dumps({"cached": saved, "db": str(db_path)}, ensure_ascii=False))
+
+
+def compute_metrics(
+    data: dict,
+    *,
+    runs: list[dict] | None = None,
+    days: int | None = None,
+) -> dict:
+    """Calcula funil de conversão, top motivos de rejeição e saúde dos conectores."""
+    vagas_raw = list((data.get("vagas") or {}).values())
+    if days is not None and days > 0:
+        cutoff = dt.date.today() - dt.timedelta(days=int(days))
+        vagas = [
+            v for v in vagas_raw
+            if (d := parse_date_any(str(v.get("Data") or ""))) is None or d >= cutoff
+        ]
+    else:
+        vagas = vagas_raw
+
+    total = len(vagas)
+    aplicadas = sum(1 for v in vagas if v.get("Status") == "Aplicado")
+    rejeitadas = sum(1 for v in vagas if v.get("Status") == "Rejeitado")
+    externas = sum(1 for v in vagas if v.get("Status") == "Não Aplicado (Externo)")
+    pendentes_manual = sum(1 for v in vagas if v.get("Status") == "Pendente - Ação Manual")
+    pendentes = total - aplicadas - rejeitadas
+
+    scores: list[float] = []
+    by_origem: dict[str, dict[str, int]] = {}
+    by_frente: dict[str, dict[str, int]] = {}
+    reason_counts: dict[str, int] = {}
+
+    for v in vagas:
+        raw_comp = str(v.get("Compatibilidade (%)") or "").replace("%", "").strip()
+        if raw_comp.replace(".", "", 1).isdigit():
+            scores.append(float(raw_comp))
+
+        st = str(v.get("Status") or "")
+        orig = str(v.get("Origem") or "").strip() or infer_origem(
+            str(v.get("Tipo de Candidatura") or ""),
+            str(v.get("Link da Vaga") or ""),
+            str(v.get("Observações") or ""),
+        )
+        fr = str(v.get("Frente") or "").strip() or "Sem Frente"
+
+        for bucket_map, key in ((by_origem, orig), (by_frente, fr)):
+            b = bucket_map.setdefault(key, {"total": 0, "aplicadas": 0, "rejeitadas": 0, "pendentes": 0})
+            b["total"] += 1
+            if st == "Aplicado":
+                b["aplicadas"] += 1
+            elif st == "Rejeitado":
+                b["rejeitadas"] += 1
+            else:
+                b["pendentes"] += 1
+
+        if st == "Rejeitado":
+            motivo = str(v.get("Motivo da Rejeição") or "").strip()
+            if motivo:
+                reason_counts[motivo] = reason_counts.get(motivo, 0) + 1
+
+    top_reasons = [
+        {"motivo": m, "count": cnt}
+        for m, cnt in sorted(reason_counts.items(), key=lambda item: (-item[1], item[0]))[:10]
+    ]
+
+    conn_health: dict[str, dict] = {}
+    for run in runs or []:
+        if run.get("stage") != "collect_external":
+            continue
+        conns = (run.get("metrics") or {}).get("connectors") or {}
+        if not isinstance(conns, dict):
+            continue
+        for src, cinfo in conns.items():
+            if not isinstance(cinfo, dict):
+                continue
+            ch = conn_health.setdefault(str(src), {"runs": 0, "ok": 0, "partial": 0, "error": 0, "total_raw": 0, "total_duration_ms": 0})
+            ch["runs"] += 1
+            st_c = str(cinfo.get("status") or "")
+            if st_c in ("ok", "partial", "error"):
+                ch[st_c] += 1
+            ch["total_raw"] += int(cinfo.get("raw") or 0)
+            ch["total_duration_ms"] += int(cinfo.get("duration_ms") or 0)
+
+    for ch in conn_health.values():
+        r_cnt = max(1, ch["runs"])
+        ch["avg_duration_ms"] = round(ch["total_duration_ms"] / r_cnt)
+
+    return {
+        "summary": {
+            "total": total,
+            "aplicadas": aplicadas,
+            "rejeitadas": rejeitadas,
+            "pendentes": pendentes,
+            "externas": externas,
+            "pendentes_manual": pendentes_manual,
+            "taxa_aplicacao_pct": round((aplicadas / total) * 100, 1) if total else 0.0,
+            "taxa_rejeicao_pct": round((rejeitadas / total) * 100, 1) if total else 0.0,
+            "compatibilidade_media": round(sum(scores) / len(scores), 1) if scores else 0.0,
+        },
+        "by_origem": dict(sorted(by_origem.items(), key=lambda it: (-it[1]["total"], it[0]))),
+        "by_frente": dict(sorted(by_frente.items(), key=lambda it: (-it[1]["total"], it[0]))),
+        "top_rejection_reasons": top_reasons,
+        "connectors_health": conn_health,
+    }
+
+
+def cmd_metrics(*, days: int | None = None, as_json: bool = False) -> None:
+    perfil = common.load_perfil(required=False)
+    db_path = _effective_db_path(perfil)
+    hist_path = _effective_historico_path(perfil)
+    if db_path.exists() or hist_path.exists():
+        data = load_historico()
+        runs = storage.get_latest_runs(db_path, limit=20)
+    else:
+        data = {"vagas": {}}
+        runs = []
+
+    metrics = compute_metrics(data, runs=runs, days=days)
+    if as_json:
+        print(json.dumps(metrics, ensure_ascii=False, indent=2))
+        return
+
+    s = metrics["summary"]
+    lines = [
+        f"Total: {s['total']} | Aplicadas: {s['aplicadas']} ({s['taxa_aplicacao_pct']}%) | Rejeitadas: {s['rejeitadas']} ({s['taxa_rejeicao_pct']}%) | Pendentes: {s['pendentes']}",
+        f"Compatibilidade média: {s['compatibilidade_media']}%",
+    ]
+    if metrics["by_origem"]:
+        lines.append("Por Origem:")
+        for orig, vals in metrics["by_origem"].items():
+            lines.append(f"  - {orig}: total={vals['total']}, aplicadas={vals['aplicadas']}, rejeitadas={vals['rejeitadas']}, pendentes={vals['pendentes']}")
+    if metrics["top_rejection_reasons"]:
+        lines.append("Top Motivos de Rejeição:")
+        for r in metrics["top_rejection_reasons"]:
+            lines.append(f"  - {r['motivo']}: {r['count']}")
+    print("\n".join(lines))
 
 
 def cmd_stats() -> None:
@@ -632,6 +856,15 @@ def main() -> None:
 
     p_up = sub.add_parser("upsert")
     p_up.add_argument("--json", required=True, help="Caminho para arquivo JSON ou string JSON")
+    p_up.add_argument("--no-export", action="store_true", help="Não regera XLSX/CSV ao final do upsert")
+    p_up.add_argument("--score", action="store_true", help="Recalcula compatibilidade explicável e observações")
+
+    p_cache = sub.add_parser("import-company-cache")
+    p_cache.add_argument("--json", required=True, help="Arquivo JSON ou string com mapa {empresa: url}")
+
+    p_met = sub.add_parser("metrics")
+    p_met.add_argument("--days", type=int, default=None, help="Filtrar últimos N dias")
+    p_met.add_argument("--json", action="store_true", dest="as_json", help="Imprime saída estruturada em JSON")
 
     sub.add_parser("stats")
 
@@ -641,7 +874,11 @@ def main() -> None:
     elif args.cmd == "check-seen":
         cmd_check_seen(args.job_id, args.url)
     elif args.cmd == "upsert":
-        cmd_upsert(args.json)
+        cmd_upsert(args.json, no_export=args.no_export, auto_score=args.score)
+    elif args.cmd == "import-company-cache":
+        cmd_import_company_cache(args.json)
+    elif args.cmd == "metrics":
+        cmd_metrics(days=args.days, as_json=args.as_json)
     elif args.cmd == "stats":
         cmd_stats()
     else:

@@ -7,7 +7,6 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -19,6 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import common as project_common  # noqa: E402
 import rules  # noqa: E402
 import tracker  # noqa: E402
+from . import http_client  # noqa: E402
 
 BASE_DIR = project_common.BASE_DIR
 PERFIL_PATH = project_common.PERFIL_PATH
@@ -134,29 +134,22 @@ def compute_dynamic_hours(perfil: dict, historico: dict) -> int:
     return min(168, max(base_h, days_diff * 24 + 24))
 
 
-def _fetch_text(url: str, timeout: int = 18, headers: dict[str, str] | None = None) -> str:
-    hdrs = {"User-Agent": USER_AGENT, "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"}
-    if headers:
-        hdrs.update(headers)
-    req = urllib.request.Request(url, headers=hdrs)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="ignore")
+def _fetch_text(
+    url: str,
+    timeout: int = 18,
+    headers: dict[str, str] | None = None,
+    max_bytes: int | None = None,
+) -> str:
+    return http_client.get_default_http_client().fetch_text(
+        url,
+        timeout=timeout,
+        headers=headers,
+        max_bytes=max_bytes,
+    )
 
 
 def _post_json(url: str, payload: dict, timeout: int = 18) -> dict[str, Any]:
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="ignore"))
+    return http_client.get_default_http_client().post_json(url, payload, timeout=timeout)
 
 
 def _extract_next_data(html_body: str) -> dict[str, Any]:

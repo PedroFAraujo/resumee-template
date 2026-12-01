@@ -25,6 +25,7 @@ COMMAND_MAP: dict[str, tuple[str, list[str], str]] = {
     "tailor": ("tailor_cvs", [], "Gera PDFs personalizados por vaga"),
     "upload-pdfs": ("upload_pdfs_release", [], "Publica PDFs novos no GitHub Releases"),
     "sync": ("gsheets_sync", [], "Sincroniza histórico local com Google Sheets"),
+    "metrics": ("tracker", ["metrics"], "Exibe funil de conversão, rejeições e saúde dos conectores"),
     "report": ("send_report", [], "Gera e envia relatório diário por e-mail"),
     "check-pii": ("check_pii", [], "Verifica ausência de PII/credenciais nos arquivos rastreados"),
 }

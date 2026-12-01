@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
 from typing import Any
 from urllib.parse import quote
 
 from . import common
+from .base import resolve_connector_status
 from .filters import (
-    _evaluate_location,
+    evaluate_location_detail,
     _get_allowed_cities,
     _get_allowed_neighborhoods,
     _get_restricted_regions,
@@ -31,14 +33,17 @@ def collect_gupy_portal(perfil: dict, hours: int, stats: dict) -> list[dict[str,
     inferred_state = common.default_state_name(perfil)
     estados = cfg.get("estados") or ([inferred_state] if inferred_state else [])
     incluir_remoto = bool(cfg.get("incluir_remoto", True))
+    max_pages = max(1, min(10, int(cfg.get("max_pages") or 3)))
+    excluir_temp = bool(perfil.get("filtros_linkedin", {}).get("excluir_temporario", True))
     allowed_cities = _get_allowed_cities(perfil)
     allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
     restricted_regions = _get_restricted_regions(perfil)
     outside_geo_spec = common.rules.build_outside_geo_spec(perfil)
     raw_items: list[dict[str, Any]] = []
     errors: list[str] = []
+    pages_fetched = 0
 
-    urls_to_fetch: list[tuple[str, str]] = []
+    queries_meta: list[tuple[str, str, str, bool]] = []
     for item in termos:
         termo = str(item.get("termo") or "").strip()
         frente = str(item.get("frente") or "")
@@ -48,28 +53,87 @@ def collect_gupy_portal(perfil: dict, hours: int, stats: dict) -> list[dict[str,
         for est in estados:
             est_str = str(est or "").strip()
             if est_str:
-                urls_to_fetch.append((frente, f"https://portal.gupy.io/job-search/term={q}&state={quote(est_str)}"))
+                queries_meta.append((
+                    frente,
+                    f"https://portal.gupy.io/job-search/term={q}&state={quote(est_str)}",
+                    f"jobName={q}&state={quote(est_str)}",
+                    False,
+                ))
         if incluir_remoto:
-            urls_to_fetch.append((frente, f"https://portal.gupy.io/job-search/term={q}&workplaceTypes[]=remote"))
+            queries_meta.append((
+                frente,
+                f"https://portal.gupy.io/job-search/term={q}&workplaceTypes[]=remote",
+                f"jobName={q}&workplaceTypes[]=remote",
+                True,
+            ))
 
-    def _fetch_one(pair: tuple[str, str]) -> tuple[str, list[dict]]:
-        frente_hint, url = pair
-        body = common._fetch_text(url, timeout=18)
+    def _fetch_query_pages(meta: tuple[str, str, str, bool]) -> tuple[str, list[dict[str, Any]], int, list[str]]:
+        frente_hint, ssr_url, api_qs, _is_rem_q = meta
+        collected_jobs: list[dict[str, Any]] = []
+        seen_local_ids: set[str] = set()
+        q_errors: list[str] = []
+        fetched_pages = 0
+
+        body = common._fetch_text(ssr_url, timeout=18)
+        fetched_pages += 1
         pp = common._extract_next_data(body)
         ijl = pp.get("initialJobList") or {}
-        jobs = ijl.get("data", []) if isinstance(ijl, dict) else []
-        return frente_hint, jobs
+        page1_jobs = ijl.get("data", []) if isinstance(ijl, dict) else []
+        if not isinstance(page1_jobs, list):
+            page1_jobs = []
+        for j in page1_jobs:
+            jid = str(j.get("id") or "")
+            if jid:
+                seen_local_ids.add(jid)
+            collected_jobs.append(j)
+
+        recent_p1 = any(common._within_window(j.get("publishedDate"), hours) for j in page1_jobs)
+        if max_pages > 1 and len(page1_jobs) >= 10 and recent_p1:
+            offset = len(page1_jobs)
+            for _page_num in range(2, max_pages + 1):
+                api_url = f"https://employability-portal.gupy.io/api/v1/jobs?{api_qs}&limit=20&offset={offset}"
+                try:
+                    api_body = common._fetch_text(api_url, timeout=18, headers={"Accept": "application/json"})
+                    fetched_pages += 1
+                    payload = json.loads(api_body)
+                except Exception as exc:
+                    q_errors.append(f"{api_url}: {common.project_common.redact_secrets(str(exc))}")
+                    break
+                page_jobs = payload.get("data") or []
+                if not isinstance(page_jobs, list) or not page_jobs:
+                    break
+                new_count = 0
+                recent_on_page = 0
+                for j in page_jobs:
+                    jid = str(j.get("id") or "")
+                    if jid and jid in seen_local_ids:
+                        continue
+                    if jid:
+                        seen_local_ids.add(jid)
+                    new_count += 1
+                    if common._within_window(j.get("publishedDate"), hours):
+                        recent_on_page += 1
+                    collected_jobs.append(j)
+                offset += len(page_jobs)
+                if len(page_jobs) < 20 or new_count == 0 or recent_on_page == 0:
+                    break
+
+        return frente_hint, collected_jobs, fetched_pages, q_errors
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = {pool.submit(_fetch_one, pair): pair for pair in urls_to_fetch}
+        futs = {pool.submit(_fetch_query_pages, meta): meta for meta in queries_meta}
         for fut in as_completed(futs):
-            pair = futs[fut]
+            meta = futs[fut]
             try:
-                frente_hint, jobs = fut.result()
+                frente_hint, jobs, q_pages, q_errs = fut.result()
+                pages_fetched += q_pages
+                errors.extend(q_errs)
                 for j in jobs:
                     j_type = str(j.get("type") or "")
                     title = str(j.get("name") or "").strip()
                     if not title or j_type == "vacancy_type_talent_pool" or "banco de talentos" in common.norm_text(title):
+                        continue
+                    if excluir_temp and j_type == "vacancy_type_temporary":
                         continue
                     pub = j.get("publishedDate")
                     if not common._within_window(pub, hours):
@@ -79,7 +143,7 @@ def collect_gupy_portal(perfil: dict, hours: int, stats: dict) -> list[dict[str,
                     loc_parts = [p for p in (city, state) if p]
                     loc_str = ", ".join(loc_parts) if loc_parts else ("Brasil" if j.get("workplaceType") == "remote" else "")
                     wt = str(j.get("workplaceType") or "")
-                    allowed_loc, restrita, loc_label = _evaluate_location(
+                    loc_ev = evaluate_location_detail(
                         loc_str,
                         wt,
                         city=city,
@@ -89,6 +153,8 @@ def collect_gupy_portal(perfil: dict, hours: int, stats: dict) -> list[dict[str,
                         restricted_regions=restricted_regions,
                         outside_geo_spec=outside_geo_spec,
                     )
+                    if not loc_ev.allowed or loc_ev.is_restricted:
+                        continue
                     link = common._canonical_gupy_url(j.get("jobUrl", ""), job_id=j.get("id"))
                     cand = common._normalize_candidate(
                         fonte="gupy_portal",
@@ -96,21 +162,21 @@ def collect_gupy_portal(perfil: dict, hours: int, stats: dict) -> list[dict[str,
                         frente=frente_hint,
                         cargo=title,
                         empresa=str(j.get("careerPageName") or "").strip(),
-                        localidade_modelo=loc_label,
+                        localidade_modelo=loc_ev.label,
                         data_publicacao=common._format_pub_date(pub),
                         link_vaga=link,
                         descricao=str(j.get("description") or ""),
                     )
-                    cand["_loc_allowed"] = allowed_loc
-                    cand["_loc_restrita"] = restrita
-                    cand["_job_type"] = j_type
+                    if j_type:
+                        cand["tipo_vaga"] = j_type
                     raw_items.append(cand)
             except Exception as exc:
-                errors.append(f"{pair[1]}: {exc}")
+                errors.append(f"{meta[1]}: {common.project_common.redact_secrets(str(exc))}")
 
     stats["connectors"]["gupy_portal"] = {
-        "status": "ok" if not errors or raw_items else "error",
-        "queries": len(urls_to_fetch),
+        "status": resolve_connector_status(len(raw_items), errors),
+        "queries": len(queries_meta),
+        "pages_fetched": pages_fetched,
         "raw": len(raw_items),
         "errors": errors[:5],
     }
@@ -182,7 +248,7 @@ def collect_gupy_empresas(
                     state = str(addr.get("state") or addr.get("stateShortName") or "").strip()
                     loc_str = ", ".join([p for p in (city, state) if p])
                     wt = str(wp.get("workplaceType") or "")
-                    allowed_loc, restrita, loc_label = _evaluate_location(
+                    loc_ev = evaluate_location_detail(
                         loc_str,
                         wt,
                         city=city,
@@ -192,7 +258,7 @@ def collect_gupy_empresas(
                         restricted_regions=restricted_regions,
                         outside_geo_spec=outside_geo_spec,
                     )
-                    if not allowed_loc or restrita:
+                    if not loc_ev.allowed or loc_ev.is_restricted:
                         skipped_board_location += 1
                         continue
 
@@ -202,12 +268,10 @@ def collect_gupy_empresas(
                         "job_type": j_type,
                         "company": comp_name,
                         "title": title,
-                        "loc_label": loc_label,
-                        "allowed_loc": allowed_loc,
-                        "restrita": restrita,
+                        "loc_label": loc_ev.label,
                     })
             except Exception as exc:
-                errors.append(f"{sub}.gupy.io: {exc}")
+                errors.append(f"{sub}.gupy.io: {common.project_common.redact_secrets(str(exc))}")
 
     def _fetch_detail(entry: dict[str, Any]) -> dict[str, Any] | None:
         detail_url = f"https://{entry['sub']}.gupy.io/jobs/{entry['id']}"
@@ -237,9 +301,8 @@ def collect_gupy_empresas(
             link_vaga=detail_url,
             descricao=desc,
         )
-        cand["_loc_allowed"] = entry["allowed_loc"]
-        cand["_loc_restrita"] = entry["restrita"]
-        cand["_job_type"] = entry.get("job_type", "")
+        if entry.get("job_type"):
+            cand["tipo_vaga"] = str(entry["job_type"])
         return cand
 
     raw_items: list[dict[str, Any]] = []
@@ -252,10 +315,10 @@ def collect_gupy_empresas(
                 if res is not None:
                     raw_items.append(res)
             except Exception as exc:
-                errors.append(f"{e['sub']}/jobs/{e['id']}: {exc}")
+                errors.append(f"{e['sub']}/jobs/{e['id']}: {common.project_common.redact_secrets(str(exc))}")
 
     stats["connectors"]["gupy_empresas"] = {
-        "status": "ok" if not errors or raw_items else "error",
+        "status": resolve_connector_status(len(raw_items), errors),
         "boards_checked": len(subdomains),
         "shortlisted": len(shortlist),
         "skipped_board_location": skipped_board_location,
