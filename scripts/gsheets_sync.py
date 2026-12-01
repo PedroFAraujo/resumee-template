@@ -36,12 +36,15 @@ def _hex_to_rgb(hex_str: str) -> dict[str, float]:
     }
 
 
-def _run_gsheets(args: list[str], account: str) -> dict | list | str:
+def _run_gsheets(args: list[str], account: str, timeout: int = 60) -> dict | list | str:
     env = dict(os.environ)
     if account:
         env["AGY_ACCOUNT"] = account
     cmd = ["gsheets", *args]
-    res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+    try:
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"gsheets {' '.join(args)} excedeu timeout ({timeout}s)") from exc
     if res.returncode != 0:
         raise RuntimeError(f"gsheets {' '.join(args)} falhou: {res.stderr or res.stdout}")
     out = res.stdout.strip()
@@ -128,8 +131,8 @@ def _build_sheet_rows(rows: list[dict], perfil: dict) -> list[dict]:
                 if raw.endswith(".pdf"):
                     label, url = common.build_pdf_download_url(raw, perfil)
                     if url:
-                        safe_url = url.replace('"', '""')
-                        safe_label = label.replace('"', '""')
+                        safe_url = url.replace("\r", "").replace("\n", "").replace('"', '""')
+                        safe_label = label.replace("\r", "").replace("\n", "").replace('"', '""')
                         cells.append(
                             _cell_str(
                                 "",
@@ -146,7 +149,7 @@ def _build_sheet_rows(rows: list[dict], perfil: dict) -> list[dict]:
             elif col in ("Link da Vaga", "Link do Site da Empresa"):
                 raw = str(r.get(col) or "").strip()
                 if raw.startswith(("http://", "https://")):
-                    safe_url = raw.replace('"', '""')
+                    safe_url = raw.replace("\r", "").replace("\n", "").replace('"', '""')
                     cells.append(
                         _cell_str(
                             "",
@@ -221,9 +224,9 @@ def _build_legend_rows() -> list[dict]:
     return grid_rows
 
 
-def _ensure_tabs(spreadsheet_id: str, account: str) -> dict[str, dict]:
+def _ensure_tabs(spreadsheet_id: str, account: str) -> tuple[dict[str, dict], dict]:
     info = _run_gsheets(["readonly", "info", spreadsheet_id, "--json"], account)
-    sheets = info.get("sheets", [])
+    sheets = info.get("sheets", []) if isinstance(info, dict) else []
     by_title = {s["properties"]["title"]: s["properties"] for s in sheets}
 
     requests: list[dict] = []
@@ -255,9 +258,10 @@ def _ensure_tabs(spreadsheet_id: str, account: str) -> dict[str, dict]:
         finally:
             Path(tmp_path).unlink(missing_ok=True)
         info = _run_gsheets(["readonly", "info", spreadsheet_id, "--json"], account)
-        by_title = {s["properties"]["title"]: s["properties"] for s in info.get("sheets", [])}
+        sheets = info.get("sheets", []) if isinstance(info, dict) else []
+        by_title = {s["properties"]["title"]: s["properties"] for s in sheets}
 
-    return by_title
+    return by_title, (info if isinstance(info, dict) else {})
 
 
 def export_rejection_feedback(vagas: dict) -> list[dict]:
@@ -281,8 +285,7 @@ def export_rejection_feedback(vagas: dict) -> list[dict]:
         "total_rejeitadas": len(rejeitadas),
         "rejeicoes": rejeitadas,
     }
-    common.FEEDBACK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    common.FEEDBACK_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    common.atomic_write_json(common.FEEDBACK_PATH, payload)
     return rejeitadas
 
 
@@ -416,7 +419,7 @@ def pull_updates(spreadsheet_id: str, account: str) -> dict:
 
 def push_all(spreadsheet_id: str, account: str, perfil: dict) -> dict:
     """Sincroniza o estado completo da base local para as 4 abas do Google Sheets."""
-    by_title = _ensure_tabs(spreadsheet_id, account)
+    by_title, info_full = _ensure_tabs(spreadsheet_id, account)
     data = tracker.load_historico()
     all_rows = list(data.get("vagas", {}).values())
     all_rows.sort(key=lambda r: (tracker.date_sort_key(r.get("Data", "")), r.get("Nome da Empresa", "")), reverse=True)
@@ -525,7 +528,6 @@ def push_all(spreadsheet_id: str, account: str, perfil: dict) -> dict:
     add_tab_requests(TAB_REJEITADAS, rej_grid, is_job_tab=True)
     add_tab_requests(TAB_LEGENDA, leg_grid, is_job_tab=False)
 
-    info_full = _run_gsheets(["readonly", "info", spreadsheet_id, "--json"], account)
     pend_info = next((s for s in info_full.get("sheets", []) if s["properties"]["title"] == TAB_PENDENTES), {})
     old_cf_count = len(pend_info.get("conditionalFormats", []))
     if old_cf_count:

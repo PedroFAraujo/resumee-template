@@ -26,3 +26,10 @@ __pycache__/
 *.pyc
 .venv/
 .DS_Store
+
+# Arquivos temporários de execução
+*.tmp
+*.tmp.json
+overflow.json
+vagas_tmp*.json
+vagas_final*.json

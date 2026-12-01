@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import re
 import subprocess
 import sys
 import tempfile
@@ -35,10 +36,22 @@ if str(SCRIPTS_DIR) not in sys.path:
 import common  # noqa: E402
 
 
+SCALE_A4_BOX_PX = (
+    (695, 1050),  # scale 0: margins 10/13/9/13 mm @ 96dpi
+    (707, 1062),  # scale 1: margins 8.5/11.5/7.5/11.5 mm @ 96dpi
+    (714, 1069),  # scale 2: margins 7.5/10.5/6.5/10.5 mm @ 96dpi
+)
+
+
+def _sanitize_hex_color(raw: str | None) -> str:
+    s = str(raw or "").strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", s):
+        return s
+    return "#164e78"
+
+
 def _hex_to_rgb_tuple(hex_color: str) -> tuple[int, int, int]:
-    h = (hex_color or "#164e78").lstrip("#")
-    if len(h) != 6:
-        h = "164e78"
+    h = _sanitize_hex_color(hex_color).lstrip("#")
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
@@ -274,7 +287,7 @@ def render_html(cfg: dict, subtitle: str, summary: str, skills: str, experiences
     cand = cfg["candidato"]
     name = cand["nome_completo"]
     contact_line = cand["linha_contato"]
-    accent = cand.get("cor_destaque_hex") or "#164e78"
+    accent = _sanitize_hex_color(cand.get("cor_destaque_hex"))
     lang = cand.get("idioma_html") or "pt-BR"
     education = cfg.get("formacao", [])
     idiomas_cursos = cfg.get("idiomas_cursos", [])
@@ -450,7 +463,10 @@ def _render_pdf_via_chrome(html_str: str, pdf_path: Path, chrome_bin: str) -> No
             f"--print-to-pdf={pdf_path}",
             html_file.as_uri(),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Chrome excedeu timeout (60s) para {pdf_path.name}") from exc
         if res.returncode != 0 or not pdf_path.exists():
             raise RuntimeError(f"Chrome falhou para {pdf_path.name}: {res.stderr}")
 
@@ -466,10 +482,28 @@ def render_one_page_pdf(
     chrome_bin: str | None = None,
 ) -> None:
     """Renderiza PDF de exatamente 1 página tentando escalas 0, 1 e 2."""
+    if page is not None:
+        try:
+            page.emulate_media(media="print")
+        except AttributeError:
+            pass
+
     for scale in (0, 1, 2):
         html_str = render_html(cfg, subtitle, summary, skills, experiences, scale=scale)
         if page is not None:
+            w_px, h_px = SCALE_A4_BOX_PX[scale]
+            try:
+                page.set_viewport_size({"width": w_px, "height": h_px})
+            except AttributeError:
+                pass
             page.set_content(html_str, wait_until="load")
+            if scale < 2:
+                try:
+                    scroll_h = page.evaluate("() => Math.ceil(document.documentElement.scrollHeight)")
+                except AttributeError:
+                    scroll_h = None
+                if isinstance(scroll_h, (int, float)) and scroll_h > (h_px + 8):
+                    continue
             page.pdf(path=str(pdf_path), prefer_css_page_size=True, print_background=True)
         elif chrome_bin:
             _render_pdf_via_chrome(html_str, pdf_path, chrome_bin)

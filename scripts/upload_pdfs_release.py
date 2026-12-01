@@ -15,21 +15,23 @@ if str(SCRIPTS_DIR) not in sys.path:
 import common  # noqa: E402
 
 
+def _run_gh(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    """Executa comando gh CLI com timeout explícito."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"Comando {' '.join(cmd[:3])} excedeu timeout ({timeout}s).", file=sys.stderr)
+        sys.exit(1)
+
+
 def _ensure_gh_account(target_user: str) -> None:
     """Garante que a conta ativa do gh CLI seja target_user (quando informada)."""
     if target_user:
-        subprocess.run(
+        _run_gh(
             ["gh", "auth", "switch", "--hostname", "github.com", "--user", target_user],
-            capture_output=True,
-            text=True,
-            check=False,
+            timeout=30,
         )
-    who = subprocess.run(
-        ["gh", "api", "user", "--jq", ".login"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    who = _run_gh(["gh", "api", "user", "--jq", ".login"], timeout=30)
     active = (who.stdout or "").strip()
     if not active or (target_user and active.lower() != target_user.lower()):
         print(
@@ -43,47 +45,33 @@ def _ensure_gh_account(target_user: str) -> None:
 
 def _ensure_repo_and_release(repo: str, tag: str, description: str) -> set[str]:
     """Retorna os assets existentes na release, criando repo e release públicos se ainda não existirem."""
-    view = subprocess.run(
-        ["gh", "release", "view", tag, "--repo", repo, "--json", "assets"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    view = _run_gh(["gh", "release", "view", tag, "--repo", repo, "--json", "assets"], timeout=30)
     if view.returncode == 0:
         return {a["name"] for a in json.loads(view.stdout).get("assets", [])}
 
-    repo_check = subprocess.run(
-        ["gh", "repo", "view", repo],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    repo_check = _run_gh(["gh", "repo", "view", repo], timeout=30)
     if repo_check.returncode != 0:
-        create_repo = subprocess.run(
+        create_repo = _run_gh(
             [
                 "gh", "repo", "create", repo,
                 "--public",
                 "--add-readme",
                 "--description", description,
             ],
-            capture_output=True,
-            text=True,
-            check=False,
+            timeout=30,
         )
         if create_repo.returncode != 0:
             print(f"Erro ao criar repositório {repo}: {create_repo.stderr}", file=sys.stderr)
             sys.exit(create_repo.returncode)
 
-    create_rel = subprocess.run(
+    create_rel = _run_gh(
         [
             "gh", "release", "create", tag,
             "--repo", repo,
             "--title", "Currículos Personalizados",
             "--notes", "PDFs personalizados para download direto pela planilha de vagas.",
         ],
-        capture_output=True,
-        text=True,
-        check=False,
+        timeout=30,
     )
     if create_rel.returncode != 0:
         print(f"Erro ao criar release {tag} em {repo}: {create_rel.stderr}", file=sys.stderr)
@@ -127,12 +115,7 @@ def main() -> None:
         print(json.dumps({"repo": repo, "uploaded": 0, "skipped_existing": len(local_pdfs)}))
         return
 
-    up = subprocess.run(
-        ["gh", "release", "upload", tag, *to_upload, "--repo", repo, "--clobber"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    up = _run_gh(["gh", "release", "upload", tag, *to_upload, "--repo", repo, "--clobber"], timeout=180)
     if up.returncode != 0:
         print(f"Erro ao enviar PDFs para {repo}: {up.stderr}", file=sys.stderr)
         sys.exit(up.returncode)

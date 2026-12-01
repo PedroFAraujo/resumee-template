@@ -244,9 +244,24 @@ def load_historico() -> dict:
     return data
 
 
+def sanitize_spreadsheet_text(val: object) -> object:
+    """Neutraliza prefixos de fórmula em células de texto para prevenir CSV/Excel Injection."""
+    if not isinstance(val, str) or not val:
+        return val
+    stripped = val.strip()
+    if stripped.startswith(("http://", "https://")):
+        return val
+    first = val[0]
+    if first in ("=", "+", "@", "\t", "\r"):
+        return f"'{val}"
+    if first == "-" and not re.fullmatch(r"-\d+(?:[.,]\d+)?%?", stripped):
+        return f"'{val}"
+    return val
+
+
 def save_historico(data: dict) -> None:
     PLANILHAS_DIR.mkdir(parents=True, exist_ok=True)
-    HISTORICO_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    common.atomic_write_json(HISTORICO_PATH, data)
 
 
 def infer_origem(tipo_candidatura: str, link_vaga: str = "", observacoes: str = "") -> str:
@@ -371,7 +386,12 @@ def _populate_jobs_sheet(ws, sheet_rows: list[dict], styles: dict, perfil: dict)
                 str(r.get("Observações") or ""),
             )
         )
-        values = [row_data.get(col, "") for col in COLUMNS]
+        values = [
+            row_data.get(col, "")
+            if col in ("Concluído", "Rejeitado")
+            else sanitize_spreadsheet_text(row_data.get(col, ""))
+            for col in COLUMNS
+        ]
         ws.append(values)
 
         status_fill = STATUS_FILLS.get(status_val)
@@ -437,6 +457,9 @@ def export_tables(data: dict) -> None:
                     str(r.get("Observações") or ""),
                 )
             )
+            for col in COLUMNS:
+                if col not in ("Concluído", "Rejeitado"):
+                    r_out[col] = sanitize_spreadsheet_text(r_out.get(col, ""))
             writer.writerow(r_out)
 
     pendentes_rows = [r for r in rows if r.get("Status") not in ("Aplicado", "Rejeitado")]

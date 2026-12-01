@@ -125,6 +125,45 @@ def _matches_board_relevance(title: str, cfg: dict, perfil: dict) -> bool:
     return any(re.search(rf"\b{re.escape(k)}", title_norm) for k in all_kws)
 
 
+_REMOTE_SIGNAL_RE = re.compile(
+    r"\bremoto\b|\bremote\b|home\s*office|teletrabalho|100%\s*remoto"
+)
+_REMOTE_NEGATION_RE = re.compile(
+    r"\bnao\s+(?:e|sera|ha|tem|oferece|atua|trabalha|possui|modalidade|regime)?\s*$|"
+    r"\bnao\s+(?:e|sera|oferece|atua|trabalha)\b.*\b(?:remoto|remote|home\s*office|teletrabalho)\b|"
+    r"\bsem\s+(?:possibilidade\s+de\s+)?(?:home\s*office|remoto)\b|"
+    r"\bpresencial\s*\(\s*nao\s+remoto"
+)
+_BENEFIT_VALUE_RE = re.compile(
+    r"\b(?:vr|va|vt|vale\s*(?:refeicao|alimentacao|transporte)|auxilio|plr|ppr|bonus|premio|comissao|participacao\s+nos\s+lucros|ajuda\s+de\s+custo)\b"
+)
+_SALARY_ANCHOR_RE = re.compile(
+    r"\b(?:salario|remuneracao|faixa\s*salarial|faixa|fixo|clt|mensal|bruto|salario\s+base)\b"
+)
+
+
+def _has_remote_signal(text: str) -> bool:
+    """Detecta menção a trabalho remoto ignorando negações como 'não é remoto'."""
+    txt = norm_text(text)
+    if not txt:
+        return False
+    for m in _REMOTE_SIGNAL_RE.finditer(txt):
+        around = txt[max(0, m.start() - 30) : min(len(txt), m.end() + 25)]
+        before = txt[max(0, m.start() - 30) : m.start()]
+        if _REMOTE_NEGATION_RE.search(before) or _REMOTE_NEGATION_RE.search(around):
+            continue
+        return True
+    return False
+
+
+def _matches_title_term(title_norm: str, term: str, force_boundary: bool = False) -> bool:
+    if not term:
+        return False
+    if force_boundary or len(term) <= 3:
+        return bool(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", title_norm))
+    return term in title_norm
+
+
 def _is_excluded_title(title: str, perfil: dict) -> bool:
     filtros = perfil.get("filtros_linkedin", {})
     excluded_terms = [norm_text(t) for t in filtros.get("cargos_excluidos", [])]
@@ -136,10 +175,11 @@ def _is_excluded_title(title: str, perfil: dict) -> bool:
         for r in filtros.get("cargos_excluidos_condicionais", [])
     ]
     t = norm_text(title)
-    if any(term and term in t for term in excluded_terms):
+    if any(_matches_title_term(t, term) for term in excluded_terms):
         return True
     return any(
-        rule["term"] and rule["term"] in t and any(lvl in t for lvl in rule["levels"])
+        _matches_title_term(t, rule["term"])
+        and any(_matches_title_term(t, lvl, force_boundary=True) for lvl in rule["levels"])
         for rule in cond_rules
     )
 
@@ -222,15 +262,35 @@ def _is_below_min_salary(title: str, desc: str, min_salary: int) -> tuple[bool, 
     if min_salary <= 0:
         return False, None
     txt = f"{title} {desc}"
-    matches = re.findall(r"R\$\s*([\d.]+)(?:,\d{2})?", txt, flags=re.I)
-    values: list[int] = []
-    for raw in matches:
-        digits = raw.replace(".", "")
+    anchored_values: list[int] = []
+    unanchored_values: list[int] = []
+    for m in re.finditer(r"R\$\s*([\d.]+)(?:,\d{2})?", txt, flags=re.I):
+        digits = m.group(1).replace(".", "")
         if not digits.isdigit():
             continue
         val = int(digits)
-        if 800 <= val <= 50000:
-            values.append(val)
+        if not (800 <= val <= 50000):
+            continue
+        before = norm_text(txt[max(0, m.start() - 45) : m.start()])
+        after = norm_text(txt[m.end() : min(len(txt), m.end() + 25)])
+        b_matches = list(_BENEFIT_VALUE_RE.finditer(before))
+        s_matches = list(_SALARY_ANCHOR_RE.finditer(before))
+        last_benefit = b_matches[-1].end() if b_matches else -1
+        last_salary = s_matches[-1].end() if s_matches else -1
+        after_salary = bool(_SALARY_ANCHOR_RE.search(after))
+        after_benefit = bool(_BENEFIT_VALUE_RE.search(after))
+
+        if last_benefit > last_salary:
+            continue
+        if last_salary < 0 and after_benefit and not after_salary:
+            continue
+
+        if last_salary >= 0 or after_salary:
+            anchored_values.append(val)
+        else:
+            unanchored_values.append(val)
+
+    values = anchored_values or unanchored_values
     if not values:
         return False, None
     top_val = max(values)
@@ -248,7 +308,8 @@ def _detect_pj(cargo: str, desc: str) -> tuple[bool, str]:
     idx = m.start()
     trecho = desc_norm[max(0, idx - 35) : min(len(desc_norm), idx + 65)]
     negated_or_vendor = re.search(
-        r"nao\s*(?:e\s*|aceitamos\s*|sera\s*)?(?:pj|pessoa\s+juridica|autonom[oa])|fornecedor(?:es)?\s*(?:pj|pessoa\s+juridica)|parceiros?\s*(?:pj|pessoa\s+juridica)|clt\b.*nao\s*(?:pj|pessoa\s+juridica)",
+        r"nao\s*(?:e\s*|aceitamos\s*|sera\s*)?(?:pj|pessoa\s+juridica|autonom[oa])|fornecedor(?:es)?\s*(?:pj|pessoa\s+juridica)|parceiros?\s*(?:pj|pessoa\s+juridica)|clt\b.*nao\s*(?:pj|pessoa\s+juridica)|"
+        r"(?:clientes?|carteira|contas?|cadastr\w*|faturamento|atendimento|produtos?|segmento|credito|vendas?|suporte)\s*(?:de\s+|para\s+|a\s+)?(?:pj|pessoa\s+juridica)",
         trecho,
     )
     strong_pj = re.search(
@@ -299,7 +360,7 @@ def _evaluate_location(
     is_remote = (
         is_remote_flag
         or wt_norm in ("remote", "remoto")
-        or bool(re.search(r"\bremoto\b|\bremote\b|home office|teletrabalho|100% remoto", f"{loc_norm} {wt_norm}"))
+        or _has_remote_signal(f"{loc_norm} {wt_norm}")
     )
     is_hybrid = wt_norm in ("hybrid", "hibrido") or ("hibrid" in loc_norm)
     is_onsite = wt_norm in ("on-site", "onsite", "presencial") or ("presencial" in loc_norm)

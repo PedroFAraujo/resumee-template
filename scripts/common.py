@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import json
 import os
 import re
 import shutil
+import tempfile
 import unicodedata
 from pathlib import Path
 
@@ -89,10 +91,79 @@ def load_perfil(required: bool = True) -> dict:
     return json.loads(PERFIL_PATH.read_text(encoding="utf-8"))
 
 
+def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None:
+    """Escreve arquivo de texto de forma atômica via arquivo temporário no mesmo diretório."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            encoding=encoding,
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            tf.write(content)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_json(path: Path, payload: object, indent: int = 2) -> None:
+    """Serializa payload em JSON UTF-8 e grava atomicamente em disco."""
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=indent) + "\n")
+
+
+def redact_secrets(text: str, extra_secrets: Iterable[str] = ()) -> str:
+    """Mascara chaves de API e segredos conhecidos antes de gravar logs ou erros."""
+    result = str(text or "")
+    if not result:
+        return result
+
+    secret_env_keys = (
+        "SERPAPI_API_KEY",
+        "ADZUNA_APP_ID",
+        "ADZUNA_APP_KEY",
+        "JOOBLE_API_KEY",
+        "LINKEDIN_PASSWORD",
+    )
+    secrets: list[str] = []
+    for k in secret_env_keys:
+        val = os.environ.get(k, "").strip()
+        if len(val) >= 4:
+            secrets.append(val)
+    for extra in extra_secrets:
+        s = str(extra or "").strip()
+        if len(s) >= 4:
+            secrets.append(s)
+
+    for secret in sorted(set(secrets), key=len, reverse=True):
+        result = result.replace(secret, "[REDACTED]")
+
+    result = re.sub(
+        r"((?:[?&]|^|\s)(?:api_key|app_key|app_id|token|key)=)([^&\s'\"]+)",
+        r"\1[REDACTED]",
+        result,
+        flags=re.I,
+    )
+    result = re.sub(
+        r"(https?://[^/\s]*jooble\.org/api/)([^/?#\s'\"]+)",
+        r"\1[REDACTED]",
+        result,
+        flags=re.I,
+    )
+    return result
+
+
 def save_perfil(perfil: dict) -> None:
     """Salva config/perfil_busca.json formatado em UTF-8."""
-    PERFIL_PATH.parent.mkdir(parents=True, exist_ok=True)
-    PERFIL_PATH.write_text(json.dumps(perfil, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_json(PERFIL_PATH, perfil)
 
 
 def load_curriculo_base(config_path: Path | None = None) -> dict:

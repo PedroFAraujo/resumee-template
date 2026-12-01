@@ -16,6 +16,7 @@ from .filters import (
     _get_allowed_cities,
     _get_allowed_neighborhoods,
     _get_restricted_regions,
+    _has_remote_signal,
 )
 
 
@@ -62,6 +63,11 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
             })
             try:
                 payload = json.loads(common._fetch_text(f"https://serpapi.com/search.json?{params}", timeout=20))
+                if payload.get("error"):
+                    errors.append(
+                        f"{q_str} ({loc_param}): {common.project_common.redact_secrets(str(payload['error']), [api_key])}"
+                    )
+                    continue
                 for job in payload.get("jobs_results", []) or []:
                     title = str(job.get("title") or "").strip()
                     if not title:
@@ -72,12 +78,7 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
                     ext = job.get("detected_extensions") or {}
                     is_rem = bool(ext.get("work_from_home")) or (
                         force_remote
-                        and bool(
-                            re.search(
-                                r"\bremoto\b|\bremote\b|home office|teletrabalho",
-                                common.norm_text(f"{title} {loc_val} {desc_str[:300]}"),
-                            )
-                        )
+                        and _has_remote_signal(f"{title} {loc_val} {desc_str[:600]}")
                     )
                     wfh = "remote" if is_rem else ""
                     allowed_loc, restrita, loc_label = _evaluate_location(
@@ -107,7 +108,7 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
                     cand["_loc_restrita"] = restrita
                     raw_items.append(cand)
             except Exception as exc:
-                errors.append(f"{q_str} ({loc_param}): {exc}")
+                errors.append(f"{q_str} ({loc_param}): {common.project_common.redact_secrets(str(exc), [api_key])}")
 
     stats["connectors"]["serpapi"] = {
         "status": "ok" if not errors or raw_items else "error",
@@ -123,10 +124,13 @@ def collect_adzuna(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
     if not cfg.get("habilitado", True):
         stats["connectors"]["adzuna"] = {"status": "disabled", "raw": 0}
         return []
-    app_id = os.environ.get("ADZUNA_APP_ID", "").strip()
-    app_key = os.environ.get("ADZUNA_APP_KEY", "").strip()
+    env_vars = list(cfg.get("env_vars") or ["ADZUNA_APP_ID", "ADZUNA_APP_KEY"])
+    id_var = env_vars[0] if len(env_vars) >= 1 else "ADZUNA_APP_ID"
+    key_var = env_vars[1] if len(env_vars) >= 2 else "ADZUNA_APP_KEY"
+    app_id = os.environ.get(id_var, "").strip()
+    app_key = os.environ.get(key_var, "").strip()
     if not app_id or not app_key:
-        stats["connectors"]["adzuna"] = {"status": "skipped_missing_key", "env_vars": ["ADZUNA_APP_ID", "ADZUNA_APP_KEY"], "raw": 0}
+        stats["connectors"]["adzuna"] = {"status": "skipped_missing_key", "env_vars": env_vars, "raw": 0}
         return []
 
     max_days = max(1, math.ceil(hours / 24))
@@ -173,9 +177,7 @@ def collect_adzuna(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                     loc_obj = job.get("location") or {}
                     loc_val = str(loc_obj.get("display_name") or "").strip()
                     desc = str(job.get("description") or "")
-                    is_rem = force_remote and bool(
-                        re.search(r"\bremoto\b|\bremote\b|home office", common.norm_text(f"{title} {loc_val} {desc[:300]}"))
-                    )
+                    is_rem = force_remote and _has_remote_signal(f"{title} {loc_val} {desc[:600]}")
                     allowed_loc, restrita, loc_label = _evaluate_location(
                         loc_val,
                         is_remote_flag=is_rem,
@@ -200,7 +202,7 @@ def collect_adzuna(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                     cand["_loc_restrita"] = restrita
                     raw_items.append(cand)
             except Exception as exc:
-                errors.append(f"{what_q}: {exc}")
+                errors.append(f"{what_q}: {common.project_common.redact_secrets(str(exc), [app_id, app_key])}")
 
     stats["connectors"]["adzuna"] = {
         "status": "ok" if not errors or raw_items else "error",
@@ -258,9 +260,7 @@ def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                     company = str(job.get("company") or "").strip() or "Não informado"
                     loc_val = str(job.get("location") or "").strip()
                     snippet = str(job.get("snippet") or "")
-                    is_rem = force_remote and bool(
-                        re.search(r"\bremoto\b|\bremote\b|home office", common.norm_text(f"{title} {loc_val} {snippet[:300]}"))
-                    )
+                    is_rem = force_remote and _has_remote_signal(f"{title} {loc_val} {snippet[:600]}")
                     allowed_loc, restrita, loc_label = _evaluate_location(
                         loc_val,
                         is_remote_flag=is_rem,
@@ -285,7 +285,7 @@ def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                     cand["_loc_restrita"] = restrita
                     raw_items.append(cand)
             except Exception as exc:
-                errors.append(f"{kw_q}: {exc}")
+                errors.append(f"{kw_q}: {common.project_common.redact_secrets(str(exc), [api_key])}")
 
     stats["connectors"]["jooble"] = {
         "status": "ok" if not errors or raw_items else "error",

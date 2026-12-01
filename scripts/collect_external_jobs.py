@@ -57,6 +57,7 @@ from collectors.filters import (  # noqa: E402,F401
     _get_allowed_neighborhoods,
     _get_avoided_neighborhoods,
     _get_restricted_regions,
+    _has_remote_signal,
     _infer_frente,
     _is_below_min_salary,
     _is_excluded_seniority,
@@ -231,7 +232,7 @@ def main() -> None:
         "stats": stats,
         "jobs": filtered_jobs,
     }
-    out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    project_common.atomic_write_json(out_path, result)
 
     print(
         json.dumps(

@@ -18,6 +18,16 @@ import generate_cvs  # noqa: E402
 import tracker  # noqa: E402
 
 
+def _keyword_matches(text: str, kw: str) -> bool:
+    if not kw:
+        return False
+    if len(kw) in (3, 4) and kw.isalpha() and not kw.endswith("s"):
+        return bool(re.search(rf"(?<!\w){re.escape(kw)}s?(?!\w)", text))
+    if len(kw) <= 4:
+        return bool(re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", text))
+    return bool(re.search(rf"(?<!\w){re.escape(kw)}", text))
+
+
 def detect_tags(vaga: dict, cv_cfg: dict) -> list[str]:
     """Identifica tags do curriculo_base.json presentes no título, frente ou descrição da vaga."""
     text = common.ascii_lower(
@@ -27,7 +37,7 @@ def detect_tags(vaga: dict, cv_cfg: dict) -> list[str]:
     matched: list[str] = []
     for tag_id, rule in cv_cfg.get("tags_personalizacao", {}).items():
         keywords = [common.ascii_lower(k) for k in rule.get("keywords", []) if k]
-        if any(k in text for k in keywords):
+        if any(_keyword_matches(text, k) for k in keywords):
             matched.append(tag_id)
     return matched
 
@@ -80,7 +90,8 @@ def build_subtitle(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
 
 
 def build_summary(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
-    cargo = (vaga.get("Cargo") or "Profissional").strip()
+    cargo_raw = (vaga.get("Cargo") or "").strip()
+    cargo = _clean_cargo_title(cargo_raw) or cargo_raw or "Profissional"
     empresa = (vaga.get("Nome da Empresa") or "organização").strip()
     tpl = cv_cfg.get("resumo_template", {})
     tag_rules = cv_cfg.get("tags_personalizacao", {})
@@ -229,11 +240,11 @@ def main() -> None:
 
     if not targets:
         print("Nenhuma vaga pendente de PDF personalizado.")
-        tracker.export_tables(data)
         return
 
     print(f"Gerando {len(targets)} PDF(s) personalizado(s) em {common.PERSONALIZADOS_DIR}...")
     results: dict[str, str] = {}
+    failed: dict[str, str] = {}
     chrome_bin = common.find_chrome_bin()
 
     try:
@@ -250,8 +261,11 @@ def main() -> None:
             try:
                 page = browser.new_page()
                 for jid, v in targets:
-                    _, pdf_str = generate_for_job(jid, v, cv_cfg, page=page, chrome_bin=chrome_bin)
-                    results[jid] = pdf_str
+                    try:
+                        _, pdf_str = generate_for_job(jid, v, cv_cfg, page=page, chrome_bin=chrome_bin)
+                        results[jid] = pdf_str
+                    except Exception as exc:
+                        failed[jid] = str(exc)
             finally:
                 browser.close()
     else:
@@ -261,15 +275,25 @@ def main() -> None:
                 for jid, v in targets
             }
             for fut in as_completed(futures):
-                jid, pdf_str = fut.result()
-                results[jid] = pdf_str
+                jid = futures[fut]
+                try:
+                    _, pdf_str = fut.result()
+                    results[jid] = pdf_str
+                except Exception as exc:
+                    failed[jid] = str(exc)
 
-    for jid, pdf_str in results.items():
-        vagas[jid]["Currículo Personalizado (PDF)"] = pdf_str
+    if results:
+        for jid, pdf_str in results.items():
+            vagas[jid]["Currículo Personalizado (PDF)"] = pdf_str
+        tracker.save_historico(data)
+        tracker.export_tables(data)
 
-    tracker.save_historico(data)
-    tracker.export_tables(data)
     print(f"Sucesso: {len(results)}/{len(targets)} PDF(s) gerado(s) (1 página ATS cada) e planilhas atualizadas.")
+    if failed:
+        print(f"Falha em {len(failed)} vaga(s):", file=sys.stderr)
+        for jid, err in failed.items():
+            print(f"  - {jid}: {err}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

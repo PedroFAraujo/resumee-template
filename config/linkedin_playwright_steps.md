@@ -56,7 +56,7 @@ Para cada vaga `Easy Apply` aprovada (com PDF personalizado já gerado e sem res
    - Chamar `browser_file_upload` com `paths: ["<CAMINHO_ABSOLUTO_DO_PDF_PERSONALIZADO>"]`.
    - **NUNCA** enviar `.md` ou `.docx`.
 4. **Avançar / Enviar ou Capturar Perguntas**:
-   - Executar `browser_run_code_unsafe` com `filename: ".playwright-mcp/run_easy_apply_finish.js"` (ou fallback `scripts/easy_apply_finish.js`).
+   - Executar `browser_run_code_unsafe` com `filename: ".playwright-mcp/run_easy_apply_finish.js"` (gerado por `python3 scripts/prepare_collector.py`).
    - Se não houver perguntas obrigatórias pendentes fora das regras seguras de `respostas_padrao`, ele envia automaticamente e retorna `APPLIED`.
    - Se retornar `NEEDS_INPUT` com perguntas:
      - Conferir `config/perfil_busca.json -> respostas_padrao` (início imediato, cidades restritas, finais de semana, pretensão salarial, viagem).

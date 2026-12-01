@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -38,7 +39,7 @@ def cmd_init() -> dict:
     }
 
     if not common.HISTORICO_PATH.exists():
-        common.HISTORICO_PATH.write_text('{\n  "vagas": {}\n}\n', encoding="utf-8")
+        common.atomic_write_text(common.HISTORICO_PATH, '{\n  "vagas": {}\n}\n')
         results["historico_vagas.json"] = "created"
     else:
         results["historico_vagas.json"] = "exists"
@@ -57,13 +58,16 @@ def cmd_init() -> dict:
     return results
 
 
-def _check_tool(cmd: list[str]) -> bool:
+def _check_tool(cmd: list[str], timeout: int = 15) -> bool:
     exe = shutil.which(cmd[0])
     if not exe:
         return False
     if len(cmd) == 1:
         return True
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False
     return res.returncode == 0
 
 
@@ -139,8 +143,6 @@ def cmd_validate(as_json: bool = False) -> int:
         "gmail": _check_tool(["gmail", "--help"]),
         "chrome_bin": common.find_chrome_bin(),
     }
-
-    import os
 
     ext_keys = {
         "SERPAPI_API_KEY": bool(os.environ.get("SERPAPI_API_KEY", "").strip()),

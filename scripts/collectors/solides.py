@@ -15,6 +15,7 @@ from .filters import (
     _get_allowed_cities,
     _get_allowed_neighborhoods,
     _get_restricted_regions,
+    _has_remote_signal,
 )
 
 
@@ -88,11 +89,8 @@ def collect_solides_portal(perfil: dict, hours: int, stats: dict) -> list[dict[s
                     loc_str = ", ".join(loc_parts)
                     is_rem = bool(j.get("homeOffice")) or (
                         force_remote
-                        and bool(
-                            re.search(
-                                r"\bremoto\b|\bremote\b|home\s*office|teletrabalho|100%\s*remoto",
-                                common.norm_text(f"{title} {str(j.get('description') or '')[:400]}"),
-                            )
+                        and _has_remote_signal(
+                            f"{title} {common.clean_html(str(j.get('description') or ''), max_len=2200)}"
                         )
                     )
                     allowed_loc, restrita, loc_label = _evaluate_location(

@@ -51,6 +51,10 @@ def check_job_liveness(url: str, timeout: int = 12) -> tuple[str, str]:
             return "closed", "solides_missing_vacancy"
         if CLOSED_JOB_RE.search(common.norm_text(common.clean_html(body, max_len=6000))):
             return "closed", "solides_closed"
+        if not pp:
+            if "jobposting" in body.lower():
+                return "active", "solides_jsonld_ok"
+            return "unverified", "solides_missing_next_data"
         return "active", "solides_ok"
 
     if CLOSED_JOB_RE.search(common.norm_text(common.clean_html(body, max_len=6000))):

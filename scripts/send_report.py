@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -16,9 +17,16 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import common  # noqa: E402
+import tracker  # noqa: E402
 
 
-def build_markdown(vagas_dia: list[dict], date_br: str, greeting_name: str, sheet_url: str = "") -> str:
+def build_markdown(
+    vagas_dia: list[dict],
+    date_br: str,
+    greeting_name: str,
+    sheet_url: str = "",
+    github_enabled: bool = True,
+) -> str:
     aplicadas = [v for v in vagas_dia if v.get("Status") == "Aplicado"]
     rejeitadas = [v for v in vagas_dia if v.get("Status") == "Rejeitado"]
     pendentes = [v for v in vagas_dia if v.get("Status") == "Pendente - Ação Manual"]
@@ -37,8 +45,13 @@ def build_markdown(vagas_dia: list[dict], date_br: str, greeting_name: str, shee
             "- Se não tiver interesse na vaga, marque **Rejeitado** (Coluna B) — informe o motivo no modal para evitar vagas similares nas próximas buscas.",
             "",
         ])
+    pdf_note = (
+        "Na coluna **Currículo Personalizado (PDF)**, cada link baixa o arquivo `.pdf` adaptado para a vaga."
+        if github_enabled
+        else "Na coluna **Currículo Personalizado (PDF)**, confira o nome do arquivo `.pdf` gerado em `curriculos/personalizados/`."
+    )
     lines.extend([
-        "Na coluna **Currículo Personalizado (PDF)**, cada link baixa o arquivo `.pdf` adaptado para a vaga.",
+        pdf_note,
         "",
         "---",
         "",
@@ -110,29 +123,33 @@ def main() -> None:
         if common.HISTORICO_PATH.exists()
         else {}
     )
-    vagas_dia = [v for v in historico.values() if str(v.get("Data", "")).startswith(args.date)]
-
     dt_obj = dt.date.fromisoformat(args.date)
+    vagas_dia = [v for v in historico.values() if tracker.parse_date_any(str(v.get("Data") or "")) == dt_obj]
+
     date_br = dt_obj.strftime("%d/%m/%Y")
     subject_tpl = str(notif.get("assunto_padrao") or "Planilha Vagas #{date}")
     subject = _format_subject(subject_tpl, date_br)
 
-    md_path = Path(f"/tmp/resumo_linkedin_{args.date}.md")
     sheet_url = str(perfil.get("google_sheets", {}).get("spreadsheet_url") or "").strip()
-    md_path.write_text(
-        build_markdown(vagas_dia, date_br, greeting_name=saudacao_nome, sheet_url=sheet_url),
-        encoding="utf-8",
+    github_enabled = perfil.get("github", {}).get("habilitado", True) is not False
+    md_content = build_markdown(
+        vagas_dia,
+        date_br,
+        greeting_name=saudacao_nome,
+        sheet_url=sheet_url,
+        github_enabled=github_enabled,
     )
 
-    if notif.get("habilitado") is False:
-        print(json.dumps({
-            "status": "disabled",
-            "reason": "notificacao_email.habilitado=false",
-            "md_file": str(md_path),
-        }, ensure_ascii=False))
-        return
-
-    if args.dry_run:
+    if notif.get("habilitado") is False or args.dry_run:
+        md_path = common.PLAYWRIGHT_DIR / f"resumo_linkedin_{args.date}.md"
+        common.atomic_write_text(md_path, md_content)
+        if notif.get("habilitado") is False:
+            print(json.dumps({
+                "status": "disabled",
+                "reason": "notificacao_email.habilitado=false",
+                "md_file": str(md_path),
+            }, ensure_ascii=False))
+            return
         print(json.dumps({
             "dry_run": True,
             "date": args.date,
@@ -153,31 +170,57 @@ def main() -> None:
     if remetente and not common.is_placeholder(remetente):
         env["AGY_ACCOUNT"] = remetente
 
-    send_cmd = [
-        "gmail", "mutate", "send",
-        "--ignore-sharing-checks",
-        "--to", destinatario,
-        "--subject", subject,
-        "--md", "--body-file", str(md_path),
-    ]
-    res = subprocess.run(send_cmd, env=env, capture_output=True, text=True, check=False)
-    if res.returncode == 0:
-        print(json.dumps({"status": "sent", "subject": subject, "to": destinatario}))
-        return
+    common.PLAYWRIGHT_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            prefix="resumo_linkedin_",
+            suffix=".md",
+            dir=common.PLAYWRIGHT_DIR,
+            encoding="utf-8",
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            tf.write(md_content)
+        os.chmod(tmp_path, 0o600)
 
-    draft_cmd = [
-        "gmail", "mutate", "create-draft",
-        "--to", destinatario,
-        "--subject", subject,
-        "--md", "--body-file", str(md_path),
-    ]
-    res_draft = subprocess.run(draft_cmd, env=env, capture_output=True, text=True, check=False)
-    if res_draft.returncode == 0:
-        print(json.dumps({"status": "draft_created", "subject": subject, "to": destinatario}))
-        return
+        send_cmd = [
+            "gmail", "mutate", "send",
+            "--ignore-sharing-checks",
+            "--to", destinatario,
+            "--subject", subject,
+            "--md", "--body-file", str(tmp_path),
+        ]
+        try:
+            res = subprocess.run(send_cmd, env=env, capture_output=True, text=True, check=False, timeout=45)
+        except subprocess.TimeoutExpired:
+            print("Comando `gmail mutate send` excedeu timeout (45s).", file=sys.stderr)
+            sys.exit(1)
+        if res.returncode == 0:
+            print(json.dumps({"status": "sent", "subject": subject, "to": destinatario}))
+            return
 
-    print(res.stderr or res_draft.stderr, file=sys.stderr)
-    sys.exit(1)
+        draft_cmd = [
+            "gmail", "mutate", "create-draft",
+            "--to", destinatario,
+            "--subject", subject,
+            "--md", "--body-file", str(tmp_path),
+        ]
+        try:
+            res_draft = subprocess.run(draft_cmd, env=env, capture_output=True, text=True, check=False, timeout=45)
+        except subprocess.TimeoutExpired:
+            print("Comando `gmail mutate create-draft` excedeu timeout (45s).", file=sys.stderr)
+            sys.exit(1)
+        if res_draft.returncode == 0:
+            print(json.dumps({"status": "draft_created", "subject": subject, "to": destinatario}))
+            return
+
+        print(res.stderr or res_draft.stderr, file=sys.stderr)
+        sys.exit(1)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

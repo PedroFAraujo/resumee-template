@@ -30,10 +30,9 @@ def compute_dynamic_hours(perfil: dict, historico: dict) -> int:
     for v in vagas.values():
         raw = str(v.get("Data") or "").strip()
         if raw:
-            try:
-                dates.append(dt.date.fromisoformat(raw[:10]))
-            except ValueError:
-                continue
+            d = tracker.parse_date_any(raw)
+            if d is not None:
+                dates.append(d)
     if not dates:
         first_days = int(filtros.get("janela_primeira_busca_dias") or 7)
         return min(168, max(base_h, first_days * 24))
@@ -134,11 +133,33 @@ JS_TEMPLATE = r"""async (page) => {
   const excludeWeekends = Boolean(INPUT.excludeWeekends);
   const maxTabs = Math.max(1, Math.min(4, Number(INPUT.maxParallelTabs || 3)));
 
+  const matchesTitleTerm = (t, term, forceBoundary = false) => {
+    if (!term) return false;
+    if (forceBoundary || term.length <= 3) {
+      return new RegExp(`(?<!\\w)${escapeRe(term)}(?!\\w)`).test(t);
+    }
+    return t.includes(term);
+  };
+  const REMOTE_SIGNAL_RE = /\bremoto\b|\bremote\b|home\s*office|teletrabalho|100%\s*remoto/g;
+  const REMOTE_NEGATION_RE = /\bnao\s+(?:e|sera|ha|tem|oferece|atua|trabalha|possui|modalidade|regime)?\s*$|\bnao\s+(?:e|sera|oferece|atua|trabalha)\b.*\b(?:remoto|remote|home\s*office|teletrabalho)\b|\bsem\s+(?:possibilidade\s+de\s+)?(?:home\s*office|remoto)\b|\bpresencial\s*\(\s*nao\s+remoto/;
+  const isRemoteText = (textNorm) => {
+    const txt = norm(textNorm);
+    if (!txt) return false;
+    REMOTE_SIGNAL_RE.lastIndex = 0;
+    let m;
+    while ((m = REMOTE_SIGNAL_RE.exec(txt)) !== null) {
+      const before = txt.slice(Math.max(0, m.index - 30), m.index);
+      const around = txt.slice(Math.max(0, m.index - 30), Math.min(txt.length, m.index + m[0].length + 25));
+      if (REMOTE_NEGATION_RE.test(before) || REMOTE_NEGATION_RE.test(around)) continue;
+      return true;
+    }
+    return false;
+  };
   const isExcludedTitle = (title) => {
     const t = norm(title);
-    if (excludedTerms.some(term => t.includes(term))) return true;
+    if (excludedTerms.some(term => matchesTitleTerm(t, term))) return true;
     if (conditionalExclusions.some(rule =>
-      t.includes(rule.term) && rule.levels.some(lvl => t.includes(lvl))
+      matchesTitleTerm(t, rule.term) && rule.levels.some(lvl => matchesTitleTerm(t, lvl, true))
     )) return true;
     for (const s of excludedSeniorities) {
       if (s === 'sr' || s === 'senior') {
@@ -163,7 +184,7 @@ JS_TEMPLATE = r"""async (page) => {
   };
   const OUTSIDE_STATES_CARD_RE = /\b(?:minas gerais|mg|rio de janeiro|rj|parana|pr|rio grande do sul|rs|santa catarina|sc|bahia|ba|ceara|ce|pernambuco|pe|goias|go|distrito federal|df|brasilia|espirito santo|es|mato grosso|mt|ms|para|pa|amazonas|am|belo horizonte|curitiba|porto alegre|florianopolis|salvador|fortaleza|recife|goiania|campinas|sorocaba|ribeirao preto)\b/;
   const isOutOfLocationCard = (cardNorm, isRemoteSearch) => {
-    const cardRemoto = /\bremoto\b|\bremote\b|home\s*office/.test(cardNorm);
+    const cardRemoto = isRemoteText(cardNorm);
     if (cardRemoto) return false;
     if (restrictedCardCityRe && restrictedCardCityRe.test(cardNorm)) return true;
     const hasConfiguredScope = allowedCityRegexes.length > 0 || allowedNeighborhoodRegexes.length > 0;
@@ -278,7 +299,6 @@ JS_TEMPLATE = r"""async (page) => {
           stats.skippedDuplicateFp++;
           continue;
         }
-        if (fp) seenFpSet.add(fp);
         const descNorm = norm(`${cargo} ${detail.desc}`);
 
         let pjTrecho = '';
@@ -288,7 +308,7 @@ JS_TEMPLATE = r"""async (page) => {
           if (pjMatch && pjMatch.index !== undefined) {
             const idx = pjMatch.index;
             pjTrecho = descNorm.slice(Math.max(0, idx - 35), Math.min(descNorm.length, idx + 65));
-            const negatedOrVendor = /nao\s*(?:e\s*|aceitamos\s*|sera\s*)?(?:pj|pessoa\s+juridica|autonom[oa])|fornecedor(?:es)?\s*(?:pj|pessoa\s+juridica)|parceiros?\s*(?:pj|pessoa\s+juridica)|clt\b.*nao\s*(?:pj|pessoa\s+juridica)/.test(pjTrecho);
+            const negatedOrVendor = /nao\s*(?:e\s*|aceitamos\s*|sera\s*)?(?:pj|pessoa\s+juridica|autonom[oa])|fornecedor(?:es)?\s*(?:pj|pessoa\s+juridica)|parceiros?\s*(?:pj|pessoa\s+juridica)|clt\b.*nao\s*(?:pj|pessoa\s+juridica)|(?:clientes?|carteira|contas?|cadastr\w*|faturamento|atendimento|produtos?|segmento|credito|vendas?|suporte)\s*(?:de\s+|para\s+|a\s+)?(?:pj|pessoa\s+juridica)/.test(pjTrecho);
             const strongPJ = /(?:regime|modelo|tipo\s+de\s+contrato|contratacao|vaga)[:\s-]*(?:de\s*)?(?:pj|pessoa\s+juridica)|\(pj\)|(?:pj|pessoa\s+juridica)\s*(?:ou|\/)\s*clt|clt\s*(?:ou|\/)\s*(?:pj|pessoa\s+juridica)|\bautonom[oa]\b|100%\s*comissionad[oa]/.test(pjTrecho);
             isPJ = !negatedOrVendor && (strongPJ || !/\bclt\b/.test(pjTrecho));
           }
@@ -299,7 +319,7 @@ JS_TEMPLATE = r"""async (page) => {
         ) || '';
 
         const topNorm = norm(`${item.card_text} ${detail.topText}`);
-        const isRemoto = /\bremoto\b|\bremote\b|home office/.test(topNorm);
+        const isRemoto = isRemoteText(topNorm);
         const isRestrictedCity = Boolean(restrictedCityRe && restrictedCityRe.test(topNorm) && !isRemoto);
 
         let fimDeSemanaTrecho = '';
@@ -334,6 +354,10 @@ JS_TEMPLATE = r"""async (page) => {
               }
             }, `${compMatch[1]}/about/`).catch(() => 'Não informado');
           }
+        }
+
+        if (fp && !detail.alreadyApplied && !detail.closed && !isPJ && !contratoExcluidoMatch && !isRestrictedCity && !exigeFimDeSemana) {
+          seenFpSet.add(fp);
         }
 
         results.push({
@@ -514,8 +538,20 @@ JS_TEMPLATE = r"""async (page) => {
       allJobs = batches.flatMap(b => b.results);
       pendingOverflow = [...batches.flatMap(b => b.leftover), ...restSlice];
     } else {
+      const queue = [...frenteGroups];
       const batches = await Promise.all(
-        frenteGroups.map((group, idx) => processGroup(tabs[idx % tabs.length], group))
+        tabs.map(async (tab) => {
+          const workerJobs = [];
+          const workerOverflow = [];
+          while (queue.length > 0) {
+            const group = queue.shift();
+            if (!group) break;
+            const { jobs, overflow } = await processGroup(tab, group);
+            workerJobs.push(...jobs);
+            workerOverflow.push(...overflow);
+          }
+          return { jobs: workerJobs, overflow: workerOverflow };
+        })
       );
       allJobs = batches.flatMap(b => b.jobs);
       pendingOverflow = batches.flatMap(b => b.overflow);
@@ -550,6 +586,71 @@ FINISH_JS_TEMPLATE = r"""async (page) => {
     ? new RegExp(allSensitiveTokens.map(escapeRe).join('|'))
     : null;
 
+  async function checkBlockedState() {
+    const curUrl = (page.url() || '').toLowerCase();
+    if (/\/checkpoint|\/challenge|\/authwall|\/login/.test(curUrl)) {
+      return { status: 'BLOCKED_VERIFICATION', url: page.url() };
+    }
+    const bodyTxt = await page.locator('body').innerText().catch(() => '');
+    const dialogTxt = await dialog.innerText().catch(() => '');
+    const combined = `${bodyTxt}\n${dialogTxt}`;
+    if (/recaptcha|captcha|verifica[cç][aã]o de seguran[cç]a|security verification|two-step verification|c[oó]digo de verifica[cç][aã]o/i.test(combined)) {
+      return { status: 'BLOCKED_VERIFICATION', url: page.url() };
+    }
+    if (/atingiu o limite|limite di[aá]rio|reached the.*easy apply limit|daily limit/i.test(combined)) {
+      return { status: 'RATE_LIMITED', url: page.url() };
+    }
+    return null;
+  }
+
+  async function validateResumeStepBeforeSubmit() {
+    const cards = dialog.locator('.jobs-document-upload-redesign-card__container, [data-test-document-upload-card], .ui-attachment');
+    const cardCount = await cards.count().catch(() => 0);
+    let hasVisibleCards = false;
+    const allCardTexts = [];
+    for (let i = 0; i < cardCount; i++) {
+      const c = cards.nth(i);
+      if (await c.isVisible().catch(() => false)) {
+        hasVisibleCards = true;
+        const txt = (await c.innerText().catch(() => '')).trim();
+        if (txt) allCardTexts.push(txt);
+      }
+    }
+
+    const dialogTxt = await dialog.innerText().catch(() => '');
+    const hasResumeExt = /\.(pdf|docx?|md|rtf|txt)\b/i.test(dialogTxt);
+    const hasResumeSectionHeading = /\b(curr[ií]culo|resume)\b/i.test(dialogTxt) && hasResumeExt;
+    if (!hasVisibleCards && !hasResumeSectionHeading) {
+      return { ok: true };
+    }
+
+    const selectedLoc = dialog.locator('.jobs-document-upload-redesign-card__container--selected, [data-test-document-upload-card][aria-checked="true"], .jobs-document-upload-redesign-card__container:has(input:checked)');
+    const selCount = await selectedLoc.count().catch(() => 0);
+    const selectedTexts = [];
+    for (let i = 0; i < selCount; i++) {
+      const s = selectedLoc.nth(i);
+      if (await s.isVisible().catch(() => false)) {
+        const txt = (await s.innerText().catch(() => '')).trim();
+        if (txt) selectedTexts.push(txt);
+      }
+    }
+
+    const activeTexts = selectedTexts.length > 0 ? selectedTexts : (allCardTexts.length > 0 ? allCardTexts : [dialogTxt]);
+    const joinedActive = activeTexts.join('\n');
+    const hasForbiddenExt = /\.(docx?|md|rtf|txt)\b/i.test(joinedActive);
+    const hasPdfExt = /\.pdf\b/i.test(joinedActive);
+    if (hasForbiddenExt || !hasPdfExt) {
+      return { ok: false, reason: 'NON_PDF_RESUME_SELECTED' };
+    }
+    return { ok: true };
+  }
+
+  async function collectVisibleErrors() {
+    const errLoc = dialog.locator('.artdeco-inline-feedback--error, [role="alert"], [aria-invalid="true"]');
+    const raw = await errLoc.allInnerTexts().catch(() => []);
+    return raw.map(e => (e || '').trim()).filter(Boolean);
+  }
+
   async function fillSafeDefaults() {
     if (!CFG.immediateStart) return;
     const groups = dialog.locator('fieldset, [role="radiogroup"]');
@@ -571,30 +672,54 @@ FINISH_JS_TEMPLATE = r"""async (page) => {
     }
   }
 
-  for (let step = 0; step < 5; step++) {
+  for (let step = 0; step < 8; step++) {
+    const blocked = await checkBlockedState();
+    if (blocked) return blocked;
+
     await page.waitForTimeout(700);
     const submitBtn = dialog.getByRole('button', { name: /Enviar candidatura|Submit application/i });
     if (await submitBtn.isVisible().catch(() => false)) {
+      const resumeCheck = await validateResumeStepBeforeSubmit();
+      if (!resumeCheck.ok) {
+        return { status: 'NEEDS_INPUT', reason: resumeCheck.reason, text: await dialog.innerText().catch(() => '') };
+      }
       await submitBtn.click();
-      await page.waitForTimeout(1500);
-      return { status: 'APPLIED' };
+      for (let waitIdx = 0; waitIdx < 10; waitIdx++) {
+        await page.waitForTimeout(500);
+        const postBlocked = await checkBlockedState();
+        if (postBlocked) return postBlocked;
+        const postErrs = await collectVisibleErrors();
+        if (postErrs.length > 0) {
+          return { status: 'NEEDS_INPUT', reason: 'SUBMIT_ERROR', errors: postErrs, text: await dialog.innerText().catch(() => '') };
+        }
+        const dlgVisible = await dialog.isVisible().catch(() => false);
+        const bodyTxt = await page.locator('body').innerText().catch(() => '');
+        const dlgTxt = dlgVisible ? await dialog.innerText().catch(() => '') : '';
+        if (/candidatura enviada|sua candidatura foi enviada|application submitted|application sent/i.test(`${bodyTxt}\n${dlgTxt}`)) {
+          return { status: 'APPLIED' };
+        }
+        if (!dlgVisible) {
+          return { status: 'APPLIED' };
+        }
+      }
+      return { status: 'NEEDS_INPUT', reason: 'SUBMIT_UNCONFIRMED', text: await dialog.innerText().catch(() => '') };
     }
 
     await fillSafeDefaults();
 
-    const nextBtn = dialog.getByRole('button', { name: /^(Avançar|Avaliar|Next|Review)$/ });
+    const nextBtn = dialog.getByRole('button', { name: /^(Avançar|Avaliar|Revisar|Continuar|Next|Review|Continue)(\b|\s|$)/i });
     if (await nextBtn.isVisible().catch(() => false)) {
       await nextBtn.click();
       await page.waitForTimeout(800);
-      const err = await dialog.locator('.artdeco-inline-feedback--error').allInnerTexts().catch(() => []);
-      if (err.length > 0 && err.some(e => e.trim())) {
-        return { status: 'NEEDS_INPUT', errors: err, text: await dialog.innerText() };
+      const err = await collectVisibleErrors();
+      if (err.length > 0) {
+        return { status: 'NEEDS_INPUT', errors: err, text: await dialog.innerText().catch(() => '') };
       }
     } else {
-      return { status: 'NEEDS_INPUT', text: await dialog.innerText() };
+      return { status: 'NEEDS_INPUT', text: await dialog.innerText().catch(() => '') };
     }
   }
-  return { status: 'NEEDS_INPUT', text: await dialog.innerText() };
+  return { status: 'NEEDS_INPUT', text: await dialog.innerText().catch(() => '') };
 }
 """
 
@@ -676,8 +801,10 @@ def main() -> None:
         "directCandidates": direct_candidates,
     }
     out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(JS_TEMPLATE.replace("__INPUT_JSON__", json.dumps(payload, ensure_ascii=False)), encoding="utf-8")
+    common.atomic_write_text(
+        out_path,
+        JS_TEMPLATE.replace("__INPUT_JSON__", json.dumps(payload, ensure_ascii=False)),
+    )
 
     finish_cfg = {
         "immediateStart": bool(respostas.get("disponibilidade_inicio_imediato", True)),
@@ -686,10 +813,9 @@ def main() -> None:
         "pauseTokens": respostas.get("palavras_pausar_manual", ["viag", "salar", "pretens", "remunerac", "planta"]),
     }
     finish_out_path = Path(args.finish_out)
-    finish_out_path.parent.mkdir(parents=True, exist_ok=True)
-    finish_out_path.write_text(
+    common.atomic_write_text(
+        finish_out_path,
         FINISH_JS_TEMPLATE.replace("__FINISH_CFG_JSON__", json.dumps(finish_cfg, ensure_ascii=False)),
-        encoding="utf-8",
     )
 
     print(json.dumps({
