@@ -162,11 +162,36 @@ def _is_excluded_seniority(title: str, perfil: dict) -> bool:
 
 
 def _is_off_domain_title(title: str, perfil: dict | None = None) -> bool:
-    terms = _norm_list((perfil or {}).get("filtros_linkedin", {}).get("cargos_fora_dominio"))
+    filtros = (perfil or {}).get("filtros_linkedin", {})
+    terms = _norm_list([
+        *(filtros.get("cargos_fora_dominio") or []),
+        *(filtros.get("termos_fora_de_escopo") or []),
+    ])
+    t = norm_text(title)
+    if re.search(r"\brecrutamento\s+interno\b|\bvaga\s+interna\b|\bvaga\s+teste\b", t):
+        return True
     if not terms:
         return False
-    t = norm_text(title)
     return any(re.search(rf"\b{re.escape(term)}\b", t) for term in terms)
+
+
+def _is_profile_relevant_title(title: str, perfil: dict | None = None) -> bool:
+    if not perfil:
+        return True
+    rel_terms = perfil.get("filtros_linkedin", {}).get("termos_relevancia_titulo") or []
+    if not rel_terms:
+        return True
+    t = norm_text(title)
+    for term in rel_terms:
+        nt = norm_text(term)
+        if not nt:
+            continue
+        if len(nt) <= 3:
+            if re.search(rf"\b{re.escape(nt)}\b", t):
+                return True
+        elif nt in t:
+            return True
+    return False
 
 
 def _is_temporary(title: str, desc: str, job_type: str = "") -> bool:
@@ -186,8 +211,8 @@ def _is_exclusive_pcd(title: str) -> bool:
     t = norm_text(title)
     return bool(
         re.search(
-            r"exclusiv[oa]\s*(?:para\s*)?pcd|afirmativa\s+(?:para\s+)?pessoas?\s+com\s+deficiencia|"
-            r"afirmativa\s+pcd|\(\s*pcd\s*\)|[-|–—]\s*pcd\b|\bpcd\s*$",
+            r"(?:exclusiv[oa]|afirmativ[oa])\s*(?:para\s*)?(?:pcd|pessoas?\s+com\s+deficiencia)|"
+            r"\(\s*pcd\s*\)|[-|–—]\s*pcd\b|\bpcd\s*$",
             t,
         )
     )
@@ -418,7 +443,7 @@ def filter_and_dedupe(
             stats["skipped_seniority"] += 1
             continue
 
-        if _is_off_domain_title(job["cargo"], perfil):
+        if _is_off_domain_title(job["cargo"], perfil) or not _is_profile_relevant_title(job["cargo"], perfil):
             stats["skipped_off_domain"] += 1
             continue
 

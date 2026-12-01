@@ -85,7 +85,17 @@
     "excluir_temporario": true,
     "excluir_exclusiva_pcd": false,
     "salario_minimo_clt": 0,
-    "cargos_fora_dominio": [],
+    "cargos_fora_dominio": [
+      "desenvolvedor",
+      "devops",
+      "aws",
+      "sac",
+      "telemarketing",
+      "vendedor",
+      "pedreiro",
+      "vaga teste"
+    ],
+    "termos_relevancia_titulo": [],
     "palavras_bonus_titulo": [],
     "palavras_bonus_descricao": [],
     "areas_excluidas_observacao": "Regra por similaridade (não apenas correspondência exata): ignorar vagas cujo cargo ou escopo seja equivalente às áreas ou níveis listados em cargos_excluidos, excluir_senioridades e cargos_excluidos_condicionais.",

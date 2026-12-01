@@ -77,6 +77,7 @@ def build_searches(perfil: dict, hours: int | None = None) -> list[dict]:
                         "cv_pdf": cv_pdf,
                         "query": query,
                         "localidade_label": loc.get("nome", loc_str),
+                        "is_remote": wt_codes == ["2"],
                         "url": url,
                     }
                 )
@@ -107,11 +108,19 @@ JS_TEMPLATE = r"""async (page) => {
   const excludedSeniorities = (INPUT.excludedSeniorities || []).map(norm).filter(Boolean);
   const excludeTemporary = INPUT.excludeTemporary !== false;
   const excludeExclusivePcd = Boolean(INPUT.excludeExclusivePcd);
+  const offDomainTerms = (INPUT.offDomainTerms || []).map(norm).filter(Boolean);
+  const offDomainTermRegexes = offDomainTerms.map(t => new RegExp(`\\b${escapeRe(t)}\\b`));
+  const profileRelevanceTerms = (INPUT.profileRelevanceTerms || []).map(norm).filter(Boolean);
+  const profileRelevanceChecks = profileRelevanceTerms.map(term =>
+    term.length <= 3 ? new RegExp(`\\b${escapeRe(term)}\\b`) : term
+  );
+  const allowedCityRegexes = (INPUT.allowedCities || []).map(norm).filter(Boolean).map(c => new RegExp(`\\b${escapeRe(c)}\\b`));
+  const allowedNeighborhoodRegexes = (INPUT.allowedNeighborhoods || []).map(norm).filter(Boolean).map(nb => new RegExp(`\\b${escapeRe(nb)}\\b`));
   const conditionalExclusions = (INPUT.conditionalExclusions || []).map(rule => ({
     term: norm(rule.termo),
     levels: (rule.excluir_niveis || []).map(norm).filter(Boolean),
   }));
-  const restrictedCities = (INPUT.restrictedCities || []).map(norm).filter(Boolean);
+  const restrictedCities = [...(INPUT.restrictedCities || []), ...(INPUT.avoidedNeighborhoods || [])].map(norm).filter(Boolean);
   const restrictedCityRe = restrictedCities.length > 0
     ? new RegExp(`(?:^|[\\s,(/-])(?:${restrictedCities.map(escapeRe).join('|')})(?:$|[\\s,)/-])`)
     : null;
@@ -138,8 +147,30 @@ JS_TEMPLATE = r"""async (page) => {
         return true;
       }
     }
-    if (excludeExclusivePcd && /(?:exclusiv[oa]\s*(?:para\s*)?pcd|afirmativa\s+(?:para\s+)?pessoas?\s+com\s+deficiencia|afirmativa\s+pcd|\(\s*pcd\s*\)|[-|–—]\s*pcd\b|\bpcd\s*$)/.test(t)) return true;
+    if (excludeExclusivePcd && /(?:exclusiv[oa]|afirmativ[oa])\s*(?:para\s*)?(?:pcd|pessoas?\s+com\s+deficiencia)|\(\s*pcd\s*\)|[-|–—]\s*pcd\b|\bpcd\s*$/.test(t)) return true;
     if (excludeTemporary && /\btemporari[oa]\b/.test(t)) return true;
+    return false;
+  };
+  const isOffDomainTitle = (title) => {
+    const t = norm(title);
+    if (/\brecrutamento\s+interno\b|\bvaga\s+interna\b|\bvaga\s+teste\b/.test(t)) return true;
+    return offDomainTermRegexes.some(rx => rx.test(t));
+  };
+  const isRelevantTitle = (title) => {
+    if (!profileRelevanceChecks.length) return true;
+    const t = norm(title);
+    return profileRelevanceChecks.some(c => (c instanceof RegExp ? c.test(t) : t.includes(c)));
+  };
+  const OUTSIDE_STATES_CARD_RE = /\b(?:minas gerais|mg|rio de janeiro|rj|parana|pr|rio grande do sul|rs|santa catarina|sc|bahia|ba|ceara|ce|pernambuco|pe|goias|go|distrito federal|df|brasilia|espirito santo|es|mato grosso|mt|ms|para|pa|amazonas|am|belo horizonte|curitiba|porto alegre|florianopolis|salvador|fortaleza|recife|goiania|campinas|sorocaba|ribeirao preto)\b/;
+  const isOutOfLocationCard = (cardNorm, isRemoteSearch) => {
+    const cardRemoto = /\bremoto\b|\bremote\b|home\s*office/.test(cardNorm);
+    if (cardRemoto) return false;
+    if (restrictedCardCityRe && restrictedCardCityRe.test(cardNorm)) return true;
+    const hasConfiguredScope = allowedCityRegexes.length > 0 || allowedNeighborhoodRegexes.length > 0;
+    if (!hasConfiguredScope) return false;
+    const hasAllowed = allowedCityRegexes.some(rx => rx.test(cardNorm)) || allowedNeighborhoodRegexes.some(rx => rx.test(cardNorm));
+    if (isRemoteSearch && !hasAllowed) return true;
+    if (OUTSIDE_STATES_CARD_RE.test(cardNorm) && !hasAllowed) return true;
     return false;
   };
 
@@ -178,7 +209,7 @@ JS_TEMPLATE = r"""async (page) => {
   }
 
   const collectedMap = new Map();
-  const stats = { searchesRun: 0, cardsSeen: 0, skippedSeen: 0, skippedDuplicateFp: 0, skippedExcluded: 0, skippedCardPreFilter: 0, inspected: 0, overflowCount: 0, errors: [] };
+  const stats = { searchesRun: 0, cardsSeen: 0, skippedSeen: 0, skippedDuplicateFp: 0, skippedExcluded: 0, skippedOffDomain: 0, skippedOutOfLocation: 0, skippedCardPreFilter: 0, inspected: 0, overflowCount: 0, errors: [] };
   const startedAt = Date.now();
   const TIME_BUDGET_MS = 125000;
 
@@ -236,6 +267,10 @@ JS_TEMPLATE = r"""async (page) => {
         const cargo = detail.h1 || item.title_hint;
         if (isExcludedTitle(cargo)) {
           stats.skippedExcluded++;
+          continue;
+        }
+        if (isOffDomainTitle(cargo) || !isRelevantTitle(cargo)) {
+          stats.skippedOffDomain++;
           continue;
         }
         const fp = jobFingerprint(detail.company, cargo);
@@ -312,6 +347,7 @@ JS_TEMPLATE = r"""async (page) => {
           localidade_busca: item.localidade_busca,
           top_text: detail.topText,
           tipo_candidatura: detail.isEasyApply ? 'Easy Apply' : 'Externo',
+          origem: 'LinkedIn',
           already_applied: detail.alreadyApplied,
           closed: detail.closed,
           is_pj: isPJ,
@@ -422,12 +458,18 @@ JS_TEMPLATE = r"""async (page) => {
               stats.skippedExcluded++;
               continue;
             }
+            if (isOffDomainTitle(c.title) || !isRelevantTitle(c.title)) {
+              stats.skippedOffDomain++;
+              continue;
+            }
             const cardNorm = norm(c.cardText);
             const cardApplied = /candidatou-se|voce se candidatou|applied on/.test(cardNorm);
-            const cardRemoto = /\bremoto\b|\bremote\b|home office/.test(cardNorm);
-            const cardRestrictedCity = Boolean(restrictedCardCityRe && restrictedCardCityRe.test(cardNorm) && !cardRemoto);
-            if (cardApplied || cardRestrictedCity) {
+            if (cardApplied) {
               stats.skippedCardPreFilter++;
+              continue;
+            }
+            if (isOutOfLocationCard(cardNorm, Boolean(s.is_remote))) {
+              stats.skippedOutOfLocation++;
               continue;
             }
             collectedMap.set(c.jobId, true);
@@ -584,6 +626,18 @@ def main() -> None:
     excluded_seniorities = filtros.get("excluir_senioridades", [])
     exclude_temporary = bool(filtros.get("excluir_temporario", True))
     exclude_exclusive_pcd = bool(filtros.get("excluir_exclusiva_pcd", False))
+    off_domain_terms = list(
+        dict.fromkeys(
+            [
+                *(filtros.get("cargos_fora_dominio") or []),
+                *(filtros.get("termos_fora_de_escopo") or []),
+            ]
+        )
+    )
+    profile_relevance_terms = filtros.get("termos_relevancia_titulo", [])
+    allowed_cities = filtros.get("cidades_permitidas_presencial", [])
+    allowed_neighborhoods = filtros.get("bairros_permitidos_presencial", [])
+    avoided_neighborhoods = filtros.get("bairros_evitar_presencial", [])
     conditional_exclusions = filtros.get("cargos_excluidos_condicionais", [])
     restricted_cities = list(
         dict.fromkeys(
@@ -608,6 +662,11 @@ def main() -> None:
         "excludedSeniorities": excluded_seniorities,
         "excludeTemporary": exclude_temporary,
         "excludeExclusivePcd": exclude_exclusive_pcd,
+        "offDomainTerms": off_domain_terms,
+        "profileRelevanceTerms": profile_relevance_terms,
+        "allowedCities": allowed_cities,
+        "allowedNeighborhoods": allowed_neighborhoods,
+        "avoidedNeighborhoods": avoided_neighborhoods,
         "conditionalExclusions": conditional_exclusions,
         "restrictedCities": restricted_cities,
         "excludedContractTypes": excluded_contracts,

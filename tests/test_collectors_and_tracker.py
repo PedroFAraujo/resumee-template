@@ -22,6 +22,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import collect_external_jobs as cej  # noqa: E402
 from collectors import common as cej_common  # noqa: E402
+import gsheets_sync  # noqa: E402
 import prepare_collector  # noqa: E402
 import send_report  # noqa: E402
 import tailor_cvs  # noqa: E402
@@ -142,6 +143,42 @@ class TestTracker(unittest.TestCase):
             self.assertEqual(summary["skipped_duplicates"], 1)
             self.assertEqual(summary["total"], 1)
 
+    def test_infer_origem_columns_and_sheets_wrap(self) -> None:
+        self.assertEqual(tracker.infer_origem("Easy Apply", "https://www.linkedin.com/jobs/view/1/"), "LinkedIn")
+        self.assertEqual(tracker.infer_origem("Externo", "https://www.linkedin.com/jobs/view/2/"), "LinkedIn")
+        self.assertEqual(tracker.infer_origem("Externo (Gupy)", "https://empresa.gupy.io/jobs/123"), "Gupy")
+        self.assertEqual(tracker.infer_origem("Externo (Pandapé)", "https://empresa.pandape.infojobs.com.br/Detail/1"), "Pandapé")
+        self.assertEqual(tracker.infer_origem("Externo (Sólides)", "https://empresa.solides.jobs/vacancies/1"), "Sólides")
+        self.assertEqual(tracker.infer_origem("Externo (vagas.com.br)", "https://www.vagas.com.br/vagas/v123"), "Vagas.com")
+        self.assertEqual(tracker.infer_origem("Externo (Catho)", "https://www.catho.com.br/vagas/x/1/"), "Catho")
+        self.assertEqual(tracker.infer_origem("Externo (Indeed)", "https://br.indeed.com/viewjob?jk=abc"), "Indeed")
+        self.assertEqual(tracker.infer_origem("Externo (Glassdoor)", "https://www.glassdoor.com.br/job-listing/j?jl=1"), "Glassdoor")
+        self.assertEqual(tracker.infer_origem("Externo (carreiras.empresa.com.br)", "https://carreiras.empresa.com.br/vaga/1"), "carreiras.empresa.com.br")
+        self.assertEqual(tracker.infer_origem("", "https://carreiras.empresa.com.br/vaga/1"), "Site da Empresa")
+
+        self.assertEqual(len(tracker.COLUMNS), 18)
+        self.assertEqual(tracker.COLUMNS[-1], "Origem")
+        self.assertEqual(len(tracker.COLUMN_WIDTHS), 18)
+        self.assertEqual(len(gsheets_sync.COL_WIDTHS_PX), 18)
+
+        perfil = json.loads(PERFIL_EXAMPLE_PATH.read_text(encoding="utf-8"))
+        _, row = tracker.normalize_row(
+            {
+                "Nome da Empresa": "Empresa Teste",
+                "Cargo": "Analista de Operações",
+                "Status": "Não Aplicado (Externo)",
+                "Tipo de Candidatura": "Externo (portal.exemplo.com.br)",
+                "Link da Vaga": "https://portal.exemplo.com.br/vaga/1",
+            }
+        )
+        grid = gsheets_sync._build_sheet_rows([row], perfil)
+        data_cells = grid[1]["values"]
+        col_idx = {name: i for i, name in enumerate(tracker.COLUMNS)}
+        self.assertEqual(data_cells[col_idx["Tipo de Candidatura"]]["userEnteredFormat"]["wrapStrategy"], "WRAP")
+        self.assertEqual(data_cells[col_idx["Origem"]]["userEnteredFormat"]["wrapStrategy"], "WRAP")
+        self.assertEqual(data_cells[col_idx["Link da Vaga"]]["userEnteredFormat"]["wrapStrategy"], "CLIP")
+        self.assertEqual(data_cells[col_idx["Link do Site da Empresa"]]["userEnteredFormat"]["wrapStrategy"], "CLIP")
+
 
 class TestLocationAndFilters(unittest.TestCase):
     def setUp(self) -> None:
@@ -240,7 +277,20 @@ class TestLocationAndFilters(unittest.TestCase):
         perfil_domain["filtros_linkedin"]["cargos_fora_dominio"] = ["desenvolvedor", "vendedor"]
         self.assertTrue(cej._is_off_domain_title("Analista Desenvolvedor(a) SR", perfil_domain))
         self.assertTrue(cej._is_off_domain_title("Vendedor Interno", perfil_domain))
+        self.assertTrue(cej._is_off_domain_title("Recrutamento Interno - Analista de Processos", perfil_domain))
         self.assertFalse(cej._is_off_domain_title("Analista de Dados Pleno", perfil_domain))
+
+        perfil_domain["filtros_linkedin"]["termos_fora_de_escopo"] = ["devops", "sac"]
+        self.assertTrue(cej._is_off_domain_title("Especialista DevOps", perfil_domain))
+        self.assertTrue(cej._is_off_domain_title("Atendente de SAC", perfil_domain))
+
+        perfil_domain["filtros_linkedin"]["termos_relevancia_titulo"] = ["operacoes", "dados", "bi", "administrativ"]
+        self.assertTrue(cej._is_profile_relevant_title("Analista de BI Pleno", perfil_domain))
+        self.assertTrue(cej._is_profile_relevant_title("Analista Administrativo Pleno", perfil_domain))
+        self.assertFalse(cej._is_profile_relevant_title("Analista Contábil", perfil_domain))
+        self.assertFalse(cej._is_profile_relevant_title("Analista Imobiliário", perfil_domain))
+
+        self.assertTrue(cej._is_exclusive_pcd("Analista Administrativo (Vaga Exclusiva para Pessoas com Deficiência)"))
 
     def test_salary_pcd_temporary_pj_and_weekend(self) -> None:
         self.assertEqual(cej._is_below_min_salary("Auxiliar", "Salário R$ 2.100,00 CLT", 3200), (True, 2100))
@@ -381,6 +431,51 @@ class TestPandapeDateAndDedupe(unittest.TestCase):
         self.assertIn("Sem descrição coletada", alertas)
         self.assertIn("Empresa já rejeitada anteriormente", alertas)
 
+    def test_collect_solides_portal_no_false_remote(self) -> None:
+        perfil_sol = json.loads(json.dumps(self.perfil))
+        perfil_sol["fontes_externas"]["solides_portal"] = {
+            "habilitado": True,
+            "localidades": ["São Paulo - SP"],
+            "incluir_remoto": True,
+            "termos": [{"termo": "Analista de Operações", "frente": "Operações e Processos"}],
+        }
+        today_str = dt.date.today().isoformat()
+        fake_payload = {
+            "data": {
+                "data": [
+                    {
+                        "id": 1001,
+                        "slug": "emp1",
+                        "title": "Analista de Operações Pleno",
+                        "companyName": "Empresa RJ",
+                        "createdAt": today_str,
+                        "homeOffice": False,
+                        "city": {"name": "Rio de Janeiro"},
+                        "state": {"name": "Rio de Janeiro", "code": "RJ"},
+                        "description": "Atuação 100% presencial no Rio de Janeiro.",
+                    },
+                    {
+                        "id": 1002,
+                        "slug": "emp2",
+                        "title": "Analista de Operações Pleno (Remoto)",
+                        "companyName": "Empresa Remota",
+                        "createdAt": today_str,
+                        "homeOffice": True,
+                        "city": {"name": "Belo Horizonte"},
+                        "state": {"name": "Minas Gerais", "code": "MG"},
+                        "description": "Trabalho remoto.",
+                    },
+                ]
+            }
+        }
+        stats: dict = {"connectors": {}, "skipped_seen": 0, "deduped_cross_source": 0, "skipped_excluded": 0, "skipped_seniority": 0, "skipped_off_domain": 0, "skipped_location": 0, "skipped_pcd": 0, "skipped_temporary": 0, "skipped_salary": 0, "skipped_pj": 0, "skipped_weekend": 0}
+        with patch.object(cej_common, "_fetch_text", return_value=json.dumps(fake_payload)):
+            raw = cej.collect_solides_portal(perfil_sol, hours=24, stats=stats)
+        filtered = cej.filter_and_dedupe(raw, perfil_sol, set(), set(), stats)
+        ids = {j["job_id"] for j in filtered}
+        self.assertNotIn("solides_1001", ids)
+        self.assertIn("solides_1002", ids)
+
 
 class TestLivenessTailorAndReport(unittest.TestCase):
     def test_liveness_checks(self) -> None:
@@ -430,6 +525,23 @@ class TestLivenessTailorAndReport(unittest.TestCase):
         self.assertIn("**Por origem:**", md)
         self.assertIn("Externo (Gupy): 1", md)
         self.assertIn("Externo (Sólides): 1", md)
+
+        md_orig = send_report.build_markdown(
+            [
+                {"Status": "Aplicado", "Tipo de Candidatura": "Easy Apply", "Origem": "LinkedIn", "Nome da Empresa": "A", "Cargo": "C1"},
+                {"Status": "Não Aplicado (Externo)", "Tipo de Candidatura": "Externo (gupy.io)", "Origem": "Gupy", "Nome da Empresa": "B", "Cargo": "C2"},
+                {"Status": "Não Aplicado (Externo)", "Tipo de Candidatura": "Externo (vagas.com.br)", "Origem": "Vagas.com", "Nome da Empresa": "C", "Cargo": "C3"},
+            ],
+            "01/12/2026",
+            greeting_name="Maria",
+            sheet_url="https://docs.google.com/spreadsheets/d/EXEMPLO/edit",
+        )
+        self.assertIn("LinkedIn: 1", md_orig)
+        self.assertIn("Gupy: 1", md_orig)
+        self.assertIn("Vagas.com: 1", md_orig)
+
+        for marker in ("isOffDomainTitle", "isRelevantTitle", "isOutOfLocationCard", "origem: 'LinkedIn'"):
+            self.assertIn(marker, prepare_collector.JS_TEMPLATE)
 
 
 if __name__ == "__main__":

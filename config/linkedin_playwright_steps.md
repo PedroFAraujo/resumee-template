@@ -15,11 +15,11 @@ Guia de seletores, URLs, conectores externos e fluxo otimizado para executar a r
    uv run --with python-jobspy python3 scripts/collect_external_jobs.py --verify-links
    ```
    - Caso não utilize `uv` / `python-jobspy`, execute `python3 scripts/collect_external_jobs.py --verify-links` (os conectores sem dependência/chave opcional são ignorados sem erro).
-   - `prepare_collector.py` calcula automaticamente a janela dinâmica (`>= 36h`, expandindo até 7 dias conforme a última data em `planilhas/historico_vagas.json`) e injeta `seenIds`, `seenFingerprints`, exclusões configuradas (`cargos_excluidos`, `excluir_senioridades`, `excluir_temporario`, `excluir_exclusiva_pcd`, `cargos_excluidos_condicionais`), cidades/regiões restritas e tipos de contrato excluídos.
-   - `collect_external_jobs.py --verify-links` grava as vagas aprovadas em `.playwright-mcp/external_jobs.json`, já deduplicadas contra `historico_vagas.json` e entre portais (por `job_id` e `job_fingerprint`), e remove links encerrados (incl. silent-200 da Gupy).
+   - `prepare_collector.py` calcula automaticamente a janela dinâmica (`>= 36h`, expandindo até 7 dias conforme a última data em `planilhas/historico_vagas.json`) e injeta `seenIds`, `seenFingerprints`, exclusões configuradas (`cargos_excluidos`, `excluir_senioridades`, `excluir_temporario`, `excluir_exclusiva_pcd`, `cargos_excluidos_condicionais`, `cargos_fora_dominio`/`termos_fora_de_escopo`, `termos_relevancia_titulo`), cidades/regiões permitidas e restritas e tipos de contrato excluídos.
+   - `collect_external_jobs.py --verify-links` (ou `--status` para diagnóstico) grava as vagas aprovadas em `.playwright-mcp/external_jobs.json`, já deduplicadas contra `historico_vagas.json` e entre portais (por `job_id` e `job_fingerprint`), com guarda contra falso-remoto na Sólides, e remove links encerrados (incl. silent-200 da Gupy).
 2. Executar no Playwright MCP em 1 chamada:
    `browser_run_code_unsafe` com `filename: ".playwright-mcp/run_collector.js"`.
-   - O script abre até `filtros_linkedin.max_abas_paralelas` abas simultâneas dentro do mesmo Chrome (padrão: 3), descarta na hora `job_id`s e `seenFingerprints` já presentes no histórico, cargos excluídos, cards com `Candidatou-se` e cidades restritas em `respostas_padrao.cidades_nao_disponiveis_presencial_hibrido` / `regioes_evitar_presencial` (quando não-remotas).
+   - O script abre até `filtros_linkedin.max_abas_paralelas` abas simultâneas dentro do mesmo Chrome (padrão: 3), descarta na hora `job_id`s e `seenFingerprints` já presentes no histórico, cargos excluídos ou fora de domínio/relevância, cards com `Candidatou-se` e cards não-remotos fora do escopo geográfico ou em cidades restritas (`respostas_padrao.cidades_nao_disponiveis_presencial_hibrido` / `regioes_evitar_presencial`).
    - Para evitar timeout em dias acumulados, ele respeita orçamento de tempo e inspeciona lotes limitados por chamada. Se retornar `pendingOverflow` não vazio, salve o array em `/tmp/overflow.json`, rode `python3 scripts/prepare_collector.py --candidates-json /tmp/overflow.json` e execute `.playwright-mcp/run_collector.js` novamente até zerar.
    - **Fallback**: se `stats.cardsSeen === 0` (mudança de DOM do LinkedIn), navegar manualmente pelas URLs geradas usando `browser_navigate` + `browser_snapshot`.
 
@@ -37,7 +37,7 @@ Guia de seletores, URLs, conectores externos e fluxo otimizado para executar a r
    - Checar `alerta_triagem` e `link_status` nas vagas externas (quando `alerta_triagem` apontar descrição ausente, empresa rejeitada anteriormente ou bairro evitado, validar no link antes de aprovar).
    - Ler `config/rejeicoes_feedback.json` e **descartar/não aplicar** em vagas similares às rejeitadas anteriormente pelo usuário.
    - Pontuar compatibilidade (`>= filtros_linkedin.compatibilidade_minima_easy_apply`, padrão `70%`).
-   - Preservar `Tipo de Candidatura` (`Easy Apply`, `Externo (Gupy)`, `Externo (Pandapé)`, `Externo (Sólides)`, `Externo (Indeed)`, `Externo (Glassdoor)`, etc.).
+   - Preservar `Tipo de Candidatura` (`Easy Apply`, `Externo (Gupy)`, `Externo (Pandapé)`, `Externo (Sólides)`, `Externo (Indeed)`, `Externo (Glassdoor)`, `Externo (Vagas.com)`, `Externo (Catho)` etc.) e preencher/inferir **`Origem`** (`LinkedIn`, `Gupy`, `Pandapé`, `Sólides`, `Indeed`, `Glassdoor`, `Vagas.com`, `Catho` etc., gravada na Coluna R com formatação `WRAP` automática nas células de texto).
    - **Regra de Data:** preencher `Data` com `data_coleta` (hoje `YYYY-MM-DD`, nunca `data_publicacao`) para garantir ordenação e inclusão correta no resumo diário.
 3. Gravar as vagas aprovadas em JSON temporário (inicialmente com `Status = "Pendente - Ação Manual"` para Easy Apply e `"Não Aplicado (Externo)"` para Externas) e rodar:
    ```bash

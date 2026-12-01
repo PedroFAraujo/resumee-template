@@ -63,6 +63,7 @@ from collectors.filters import (  # noqa: E402,F401
     _is_excluded_title,
     _is_exclusive_pcd,
     _is_off_domain_title,
+    _is_profile_relevant_title,
     _is_temporary,
     _matches_board_relevance,
     filter_and_dedupe,
@@ -167,7 +168,7 @@ def main() -> None:
     )
     parser.add_argument("--hours", type=int, default=None, help="Janela em horas (padrão: cálculo dinâmico)")
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="Arquivo JSON de saída")
-    parser.add_argument("--status-only", action="store_true", help="Apenas exibe o status dos conectores")
+    parser.add_argument("--status", "--status-only", dest="status_only", action="store_true", help="Apenas exibe o status dos conectores")
     parser.add_argument("--verify-links", action="store_true", help="Verifica se os links das vagas filtradas ainda estão abertos")
     args = parser.parse_args()
 

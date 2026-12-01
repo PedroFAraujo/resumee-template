@@ -36,13 +36,13 @@ flowchart LR
   - Abre até 3 abas simultâneas no mesmo navegador Chrome via Playwright MCP.
   - Calcula janela dinâmica de busca (`>= 36h`, expandindo até 7 dias automaticamente se houver dias sem execução).
   - Deduplica vagas já vistas usando `job_id` e `seenFingerprints` (`empresa::cargo`) com paridade Python × JS.
-  - Pré-filtra cargos excluídos, exclusões condicionais por nível, senioridades indesejadas, contratação PJ/autônoma/temporária (configurável), escala 6x1 / finais de semana e cidades/regiões indisponíveis para presencial/híbrido.
+  - Pré-filtra cargos excluídos, termos fora de domínio (`cargos_fora_dominio` / `termos_fora_de_escopo` + filtro opt-in `termos_relevancia_titulo`), exclusões condicionais por nível, senioridades indesejadas, contratação PJ/autônoma/temporária (configurável), escala 6x1 / finais de semana, cards de fora do escopo geográfico e cidades/regiões indisponíveis para presencial/híbrido.
   - Suporta lote extra (`pendingOverflow`) para dias com grande volume sem estourar timeout.
 - **Coleta Externa Multi-Fontes em Paralelo (`collect_external_jobs.py` + `scripts/collectors/`):**
-  - Arquitetura modular com conectores paralelos para **Gupy Portal**, **Páginas de Carreiras na Gupy** (`<empresa>.gupy.io`), **Pandapé** (`<empresa>.pandape.infojobs.com.br`), **Sólides**, **Indeed**, **Glassdoor** (via `python-jobspy` opcional) e **APIs gratuitas** (`SerpApi Google Jobs`, `Adzuna`, `Jooble`).
-  - **Deduplicação cross-portal bidirecional (`tracker.job_fingerprint()`):** evita duplicar a mesma vaga entre LinkedIn, Gupy, Indeed, Sólides etc., normalizando sufixos societários, localidade/modelo e removendo parâmetros UTM de URLs.
+  - Arquitetura modular com conectores paralelos para **Gupy Portal**, **Páginas de Carreiras na Gupy** (`<empresa>.gupy.io`), **Pandapé** (`<empresa>.pandape.infojobs.com.br`), **Sólides** (com guarda contra falsos positivos de remoto em outros estados), **Indeed**, **Glassdoor** (via `python-jobspy` opcional) e **APIs gratuitas** (`SerpApi Google Jobs`, `Adzuna`, `Jooble`).
+  - **Deduplicação cross-portal bidirecional (`tracker.job_fingerprint()`):** evita duplicar a mesma vaga entre LinkedIn, Gupy, Indeed, Sólides, Vagas.com, Catho etc., normalizando sufixos societários, localidade/modelo e removendo parâmetros UTM de URLs.
   - **Verificação leve de links ativos (`--verify-links`):** detecta páginas removidas ou silent-200 da Gupy antes de enviar para a planilha.
-  - **Filtros determinísticos configuráveis e alertas (`alerta_triagem`):** avalia cidade vs estado (evitando falsos positivos do interior), remuneração mínima CLT, senioridades, vagas temporárias/PcD, empresas rejeitadas anteriormente e bairros a evitar.
+  - **Filtros determinísticos configuráveis e alertas (`alerta_triagem`):** avalia cidade vs estado (evitando falsos positivos do interior), remuneração mínima CLT, senioridades, vagas temporárias/PcD, termos fora de domínio, empresas rejeitadas anteriormente e bairros a evitar.
 - **Currículos Mestres e Personalizados em PDF ATS (`generate_cvs.py` e `tailor_cvs.py`):**
   - Gera currículos mestres em `.md`, `.docx` e `.pdf` (1 página A4) para cada frente de atuação.
   - Gera um PDF **1 página ATS** adaptado para cada vaga aprovada, limpando sufixos geográficos/modelo do cargo e ajustando subtítulo, resumo profissional, competências e ordem de bullets conforme tags detectadas.
@@ -51,7 +51,7 @@ flowchart LR
   - Envia **exclusivamente `.pdf`** personalizado.
   - Preenche apenas perguntas seguras configuradas em `respostas_padrao` (ex.: início imediato) e **nunca inventa** salário, disponibilidade para viagens ou perguntas desconhecidas — pausando e marcando como `Pendente - Ação Manual`.
 - **Planilha Local + Google Sheets Bidirecional (`tracker.py`, `gsheets_sync.py`, `sheets_auto_move.gs`):**
-  - Mantém `vagas_linkedin.xlsx`, `vagas_linkedin.csv` (UTF-8 BOM) e 4 abas no Google Sheets:
+  - Mantém `vagas_linkedin.xlsx`, `vagas_linkedin.csv` (UTF-8 BOM) e 4 abas no Google Sheets com 18 colunas (incluindo a Coluna R **`Origem`**, inferida automaticamente para `LinkedIn`, `Gupy`, `Pandapé`, `Sólides`, `Indeed`, `Glassdoor`, `Vagas.com`, `Catho` etc.), larguras ampliadas e quebra de linha (`WRAP`) nos campos de texto (preservando `CLIP` nas colunas de URL):
     1. `Pendentes e Novas`
     2. `Histórico (Aplicadas)`
     3. `Histórico (Rejeitadas)`
@@ -257,11 +257,11 @@ uv run --with playwright --with pypdf --with openpyxl python3 scripts/tailor_cvs
 python3 scripts/prepare_collector.py
 
 # Coleta externa multi-fontes (Gupy, Pandapé, Sólides, Indeed, Glassdoor e APIs)
-python3 scripts/collect_external_jobs.py --status-only
+python3 scripts/collect_external_jobs.py --status
 uv run --with python-jobspy python3 scripts/collect_external_jobs.py --verify-links
 
 # Executar testes unitários
-python3 -W default -m unittest discover -s tests -v
+uv run --with openpyxl --with python-jobspy python3 -W default -m unittest discover -s tests -v
 
 # Publicar PDFs novos no GitHub Releases
 python3 scripts/upload_pdfs_release.py

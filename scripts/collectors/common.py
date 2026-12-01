@@ -251,6 +251,7 @@ def _normalize_candidate(
         "job_id": job_id,
         "fonte": fonte,
         "tipo_candidatura": tipo_candidatura,
+        "origem": tracker.infer_origem(tipo_candidatura, link_vaga),
         "frente": frente,
         "cv_pdf": cv_pdf,
         "cargo": cargo.strip(),

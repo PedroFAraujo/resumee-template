@@ -52,6 +52,7 @@ COLUMNS = [
     "Link do Site da Empresa",
     "Observações",
     "Motivo da Rejeição",
+    "Origem",
 ]
 
 COLUMN_WIDTHS = {
@@ -59,19 +60,20 @@ COLUMN_WIDTHS = {
     2: 12,   # Rejeitado
     3: 12,   # Data
     4: 18,   # Frente
-    5: 26,   # Nome da Empresa
+    5: 28,   # Nome da Empresa
     6: 34,   # Cargo
     7: 26,   # Localidade / Modelo
     8: 18,   # Compatibilidade (%)
-    9: 23,   # Tipo de Candidatura
-    10: 25,  # Status
-    11: 38,  # CV Utilizado
+    9: 34,   # Tipo de Candidatura
+    10: 27,  # Status
+    11: 36,  # CV Utilizado
     12: 52,  # Currículo Personalizado (PDF)
     13: 54,  # Descrição Resumida
     14: 42,  # Link da Vaga
     15: 36,  # Link do Site da Empresa
     16: 36,  # Observações
     17: 38,  # Motivo da Rejeição
+    18: 20,  # Origem
 }
 
 STATUS_FILLS = (
@@ -247,6 +249,53 @@ def save_historico(data: dict) -> None:
     HISTORICO_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def infer_origem(tipo_candidatura: str, link_vaga: str = "", observacoes: str = "") -> str:
+    """Identifica o portal/fonte de origem da vaga a partir do tipo, link e observações."""
+    tipo = str(tipo_candidatura or "").strip()
+    link = str(link_vaga or "").strip().lower()
+    obs = str(observacoes or "").strip().lower()
+    joined = f"{tipo.lower()} {link} {obs}"
+
+    if "easy apply" in tipo.lower() or "linkedin.com" in link or "via linkedin" in joined:
+        return "LinkedIn"
+    if "gupy" in joined:
+        return "Gupy"
+    if "pandape" in joined or "pandapé" in joined:
+        return "Pandapé"
+    if "solides" in joined or "sólides" in joined:
+        return "Sólides"
+    if "indeed" in joined:
+        return "Indeed"
+    if "glassdoor" in joined:
+        return "Glassdoor"
+    if "vagas.com" in joined:
+        return "Vagas.com"
+    if "catho" in joined:
+        return "Catho"
+    if "infojobs" in joined:
+        return "InfoJobs"
+    if "trampos" in joined:
+        return "Trampos"
+    if "geekhunter" in joined:
+        return "GeekHunter"
+    if "google jobs" in joined or "google.com/search" in link:
+        return "Google Jobs"
+    if "adzuna" in joined:
+        return "Adzuna"
+    if "jooble" in joined:
+        return "Jooble"
+
+    m = re.search(r"externo\s*\(([^)]+)\)", tipo, flags=re.I)
+    if m:
+        inner = m.group(1).strip()
+        if "." in inner or "site da empresa" in inner.lower():
+            return inner
+        return inner.title() if inner.islower() else inner
+    if tipo.lower() == "externo":
+        return "LinkedIn (Externo)"
+    return "Site da Empresa" if link else "Não informado"
+
+
 def normalize_row(item: dict) -> tuple[str, dict]:
     link_vaga = (item.get("Link da Vaga") or item.get("link_vaga") or "").strip()
     empresa = (item.get("Nome da Empresa") or item.get("empresa") or "").strip()
@@ -262,6 +311,9 @@ def normalize_row(item: dict) -> tuple[str, dict]:
     rejeitado_raw = item.get("Rejeitado") if "Rejeitado" in item else item.get("rejeitado")
     concluido_val = bool(concluido_raw) if concluido_raw is not None else (status_val == "Aplicado")
     rejeitado_val = bool(rejeitado_raw) if rejeitado_raw is not None else (status_val == "Rejeitado")
+    tipo_cand = (item.get("Tipo de Candidatura") or item.get("tipo_candidatura") or "").strip()
+    obs_val = (item.get("Observações") or item.get("observacoes") or "").strip()
+    origem_val = (item.get("Origem") or item.get("origem") or "").strip() or infer_origem(tipo_cand, link_vaga, obs_val)
 
     row = {
         "job_id": job_id,
@@ -273,7 +325,7 @@ def normalize_row(item: dict) -> tuple[str, dict]:
         "Cargo": cargo,
         "Localidade / Modelo": (item.get("Localidade / Modelo") or item.get("localidade") or "").strip(),
         "Compatibilidade (%)": item.get("Compatibilidade (%)") if item.get("Compatibilidade (%)") is not None else item.get("compatibilidade", ""),
-        "Tipo de Candidatura": (item.get("Tipo de Candidatura") or item.get("tipo_candidatura") or "").strip(),
+        "Tipo de Candidatura": tipo_cand,
         "Status": status_val,
         "CV Utilizado": (item.get("CV Utilizado") or item.get("cv_utilizado") or "").strip(),
         "Currículo Personalizado (PDF)": (
@@ -285,8 +337,9 @@ def normalize_row(item: dict) -> tuple[str, dict]:
         "Descrição Resumida": (item.get("Descrição Resumida") or item.get("descricao") or "").strip(),
         "Link da Vaga": link_vaga,
         "Link do Site da Empresa": site_empresa,
-        "Observações": (item.get("Observações") or item.get("observacoes") or "").strip(),
+        "Observações": obs_val,
         "Motivo da Rejeição": (item.get("Motivo da Rejeição") or item.get("motivo_rejeicao") or "").strip(),
+        "Origem": origem_val,
     }
     return job_id, row
 
@@ -310,6 +363,14 @@ def _populate_jobs_sheet(ws, sheet_rows: list[dict], styles: dict, perfil: dict)
         row_data["Concluído"] = concluido_val
         row_data["Rejeitado"] = rejeitado_val
         row_data["Data"] = format_date_br(row_data.get("Data", ""))
+        row_data["Origem"] = (
+            str(row_data.get("Origem") or "").strip()
+            or infer_origem(
+                str(r.get("Tipo de Candidatura") or ""),
+                str(r.get("Link da Vaga") or ""),
+                str(r.get("Observações") or ""),
+            )
+        )
         values = [row_data.get(col, "") for col in COLUMNS]
         ws.append(values)
 
@@ -328,8 +389,8 @@ def _populate_jobs_sheet(ws, sheet_rows: list[dict], styles: dict, perfil: dict)
             if status_fill:
                 cell.fill = status_fill
 
-            wrap = col_name in ("Descrição Resumida", "Observações", "Motivo da Rejeição")
-            horiz = "center" if col_name in ("Concluído", "Rejeitado", "Data", "Compatibilidade (%)", "Tipo de Candidatura") else "left"
+            wrap = col_name not in ("Concluído", "Rejeitado", "Data", "Compatibilidade (%)", "Link da Vaga", "Link do Site da Empresa")
+            horiz = "center" if col_name in ("Concluído", "Rejeitado", "Data", "Compatibilidade (%)", "Tipo de Candidatura", "Origem") else "left"
             cell.alignment = Alignment(horizontal=horiz, vertical="top", wrap_text=wrap)
 
             if col_name in ("Link da Vaga", "Link do Site da Empresa"):
@@ -368,6 +429,14 @@ def export_tables(data: dict) -> None:
             r_out["Concluído"] = bool(r.get("Concluído")) if "Concluído" in r else (r.get("Status") == "Aplicado")
             r_out["Rejeitado"] = bool(r.get("Rejeitado")) if "Rejeitado" in r else (r.get("Status") == "Rejeitado")
             r_out["Data"] = format_date_br(r_out.get("Data", ""))
+            r_out["Origem"] = (
+                str(r_out.get("Origem") or "").strip()
+                or infer_origem(
+                    str(r.get("Tipo de Candidatura") or ""),
+                    str(r.get("Link da Vaga") or ""),
+                    str(r.get("Observações") or ""),
+                )
+            )
             writer.writerow(r_out)
 
     pendentes_rows = [r for r in rows if r.get("Status") not in ("Aplicado", "Rejeitado")]
@@ -487,6 +556,8 @@ def cmd_upsert(json_input: str) -> None:
                 row["Currículo Personalizado (PDF)"] = data["vagas"][job_id].get("Currículo Personalizado (PDF)", "")
             if not row["Motivo da Rejeição"]:
                 row["Motivo da Rejeição"] = data["vagas"][job_id].get("Motivo da Rejeição", "")
+            if not row.get("Origem"):
+                row["Origem"] = data["vagas"][job_id].get("Origem", "")
         else:
             fp = job_fingerprint(row["Nome da Empresa"], row["Cargo"])
             if fp and fp in active_fps:

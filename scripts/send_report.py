@@ -52,7 +52,7 @@ def build_markdown(vagas_dia: list[dict], date_br: str, greeting_name: str, shee
     if vagas_dia:
         by_origin: dict[str, int] = {}
         for v in vagas_dia:
-            orig = (v.get("Tipo de Candidatura") or "").strip() or "Não informado"
+            orig = (v.get("Origem") or "").strip() or (v.get("Tipo de Candidatura") or "").strip() or "Não informado"
             by_origin[orig] = by_origin.get(orig, 0) + 1
         origin_parts = [f"{k}: {cnt}" for k, cnt in sorted(by_origin.items(), key=lambda item: (-item[1], item[0]))]
         lines.append(f"- **Por origem:** {' | '.join(origin_parts)}")

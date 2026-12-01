@@ -24,7 +24,7 @@ TAB_HISTORICO = "Histórico (Aplicadas)"
 TAB_REJEITADAS = "Histórico (Rejeitadas)"
 TAB_LEGENDA = "Legenda"
 
-COL_WIDTHS_PX = [95, 95, 95, 130, 190, 250, 190, 125, 165, 180, 260, 320, 380, 290, 250, 260, 280]
+COL_WIDTHS_PX = [95, 95, 95, 145, 220, 270, 210, 125, 240, 195, 280, 320, 380, 290, 250, 260, 280, 160]
 
 
 def _hex_to_rgb(hex_str: str) -> dict[str, float]:
@@ -140,9 +140,9 @@ def _build_sheet_rows(rows: list[dict], perfil: dict) -> list[dict]:
                             )
                         )
                     else:
-                        cells.append(_cell_str(label, bg_hex=bg))
+                        cells.append(_cell_str(label, bg_hex=bg, wrap=True))
                 else:
-                    cells.append(_cell_str(raw, bg_hex=bg))
+                    cells.append(_cell_str(raw, bg_hex=bg, wrap=True))
             elif col in ("Link da Vaga", "Link do Site da Empresa"):
                 raw = str(r.get(col) or "").strip()
                 if raw.startswith(("http://", "https://")):
@@ -170,16 +170,27 @@ def _build_sheet_rows(rows: list[dict], perfil: dict) -> list[dict]:
                         bg_hex=bg,
                         fg_hex=fg,
                         bold=(st in ("Aplicado", "Rejeitado", "Pendente - Ação Manual")),
+                        wrap=True,
                     )
                 )
             elif col == "Data":
                 cells.append(_cell_str(tracker.format_date_br(str(r.get(col) or "")), bg_hex=bg, halign="CENTER"))
             elif col in ("Compatibilidade (%)", "Tipo de Candidatura"):
-                cells.append(_cell_str(str(r.get(col) or ""), bg_hex=bg, halign="CENTER"))
+                cells.append(_cell_str(str(r.get(col) or ""), bg_hex=bg, halign="CENTER", wrap=(col == "Tipo de Candidatura")))
+            elif col == "Origem":
+                origem_val = (
+                    str(r.get("Origem") or "").strip()
+                    or tracker.infer_origem(
+                        str(r.get("Tipo de Candidatura") or ""),
+                        str(r.get("Link da Vaga") or ""),
+                        str(r.get("Observações") or ""),
+                    )
+                )
+                cells.append(_cell_str(origem_val, bg_hex=bg, halign="CENTER", wrap=True))
             elif col in ("Descrição Resumida", "Observações", "Motivo da Rejeição"):
                 cells.append(_cell_str(str(r.get(col) or ""), bg_hex=bg, wrap=True))
             else:
-                cells.append(_cell_str(str(r.get(col) or ""), bg_hex=bg))
+                cells.append(_cell_str(str(r.get(col) or ""), bg_hex=bg, wrap=True))
         grid_rows.append({"values": cells})
 
     return grid_rows

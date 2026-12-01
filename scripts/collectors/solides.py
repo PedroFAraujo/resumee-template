@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 from urllib.parse import quote
@@ -85,7 +86,15 @@ def collect_solides_portal(perfil: dict, hours: int, stats: dict) -> list[dict[s
                     state_code = str(state_obj.get("code") or "").strip() if isinstance(state_obj, dict) else ""
                     loc_parts = [p for p in (city, state_code or state_name) if p]
                     loc_str = ", ".join(loc_parts)
-                    is_rem = bool(j.get("homeOffice")) or force_remote
+                    is_rem = bool(j.get("homeOffice")) or (
+                        force_remote
+                        and bool(
+                            re.search(
+                                r"\bremoto\b|\bremote\b|home\s*office|teletrabalho|100%\s*remoto",
+                                common.norm_text(f"{title} {str(j.get('description') or '')[:400]}"),
+                            )
+                        )
+                    )
                     allowed_loc, restrita, loc_label = _evaluate_location(
                         loc_str,
                         "remote" if is_rem else "",

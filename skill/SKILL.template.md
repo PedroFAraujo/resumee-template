@@ -29,7 +29,7 @@ Execute a rotina otimizada de busca multi-fontes e candidatura seguindo [linkedi
    - Unifique as vagas retornadas pelo LinkedIn e por `{{PROJECT_DIR}}/.playwright-mcp/external_jobs.json`, deduplicando por `job_id` e por `empresa::cargo` (`tracker.job_fingerprint()`).
    - Respeite todos os filtros de `filtros_linkedin` (`compatibilidade_minima_easy_apply`, `restricao_setor`, `cargos_excluidos`, `excluir_senioridades`, `excluir_temporario`, `excluir_exclusiva_pcd`, `cargos_excluidos_condicionais`, `tipos_contrato_excluidos`, `excluir_finais_de_semana`) e `respostas_padrao.cidades_nao_disponiveis_presencial_hibrido` / `regioes_evitar_presencial`.
    - Avalie `alerta_triagem` e `link_status` nas vagas externas e consulte sempre `{{PROJECT_DIR}}/config/rejeicoes_feedback.json` para **evitar/descartar vagas similares** às rejeitadas anteriormente pelo candidato.
-   - Grave sempre `Data` = `data_coleta` (data da coleta de hoje `YYYY-MM-DD`, nunca `data_publicacao`) e preserve `Tipo de Candidatura` (`Easy Apply`, `Externo (Gupy)`, `Externo (Pandapé)`, `Externo (Sólides)`, `Externo (Indeed)`, `Externo (Glassdoor)`, etc.).
+   - Grave sempre `Data` = `data_coleta` (data da coleta de hoje `YYYY-MM-DD`, nunca `data_publicacao`), preserve `Tipo de Candidatura` (`Easy Apply`, `Externo (Gupy)`, `Externo (Pandapé)`, `Externo (Sólides)`, `Externo (Indeed)`, `Externo (Glassdoor)`, `Externo (Vagas.com)`, `Externo (Catho)` etc.) e garanta o campo `Origem` (Coluna R da planilha).
 
 4. **Gerar PDFs personalizados ANTES de aplicar**:
    - Para as vagas novas aprovadas, grave um JSON temporário (inicialmente `Pendente - Ação Manual` para Easy Apply e `Não Aplicado (Externo)` para Externas) e execute:
