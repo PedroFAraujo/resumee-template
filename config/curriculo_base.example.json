@@ -1,4 +1,5 @@
 {
+  "$schema": "./schemas/curriculo_base.schema.json",
   "candidato": {
     "nome_completo": "MARIA OLIVEIRA",
     "prefixo_arquivo": "Maria",

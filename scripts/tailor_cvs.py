@@ -15,6 +15,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import common  # noqa: E402
 import generate_cvs  # noqa: E402
+import rules  # noqa: E402
 import tracker  # noqa: E402
 
 
@@ -52,20 +53,7 @@ def _find_frente_cfg(cv_cfg: dict, frente: str) -> dict:
 
 def _clean_cargo_title(cargo_raw: str) -> str:
     """Remove sufixos de localidade, modelo de trabalho e pipes de um título de vaga."""
-    cargo_clean = re.sub(r"\s*\|\s*.*$", "", str(cargo_raw or "").strip()).strip()
-    cargo_clean = re.sub(
-        r"\s*\(\s*(?:remoto|remote|h[ií]brido|hybrid|presencial|sp|s[aã]o\s+paulo)\s*\)",
-        "",
-        cargo_clean,
-        flags=re.I,
-    ).strip()
-    cargo_clean = re.sub(
-        r"\s*[-–—/]\s*(?:grande\s+s[aã]o\s+paulo|s[aã]o\s+paulo(?:\s*/\s*sp)?|sp|remoto|h[ií]brido|presencial).*$",
-        "",
-        cargo_clean,
-        flags=re.I,
-    ).strip()
-    return cargo_clean
+    return rules.clean_job_title_for_display(cargo_raw)
 
 
 def build_subtitle(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
@@ -90,9 +78,10 @@ def build_subtitle(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
 
 
 def build_summary(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
+    labels = generate_cvs.get_cv_labels(cv_cfg)
     cargo_raw = (vaga.get("Cargo") or "").strip()
-    cargo = _clean_cargo_title(cargo_raw) or cargo_raw or "Profissional"
-    empresa = (vaga.get("Nome da Empresa") or "organização").strip()
+    cargo = _clean_cargo_title(cargo_raw) or cargo_raw or labels["default_role"]
+    empresa = (vaga.get("Nome da Empresa") or labels["default_company"]).strip()
     tpl = cv_cfg.get("resumo_template", {})
     tag_rules = cv_cfg.get("tags_personalizacao", {})
 
@@ -116,11 +105,14 @@ def build_summary(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
     else:
         sector_note = nota_cfg.get("padrao", "")
 
-    abertura = (tpl.get("abertura") or "Profissional direcionado(a) à posição de {cargo} ({empresa}). ").format(
+    abertura = (tpl.get("abertura") or labels["default_opening"]).format(
         cargo=cargo, empresa=empresa
     )
     fechamento = tpl.get("fechamento") or ""
-    meio = f"{sector_note}reunindo {selected}. " if selected else sector_note
+    connector = tpl.get("conector_destaques")
+    if connector is None:
+        connector = labels["summary_connector"]
+    meio = f"{sector_note}{connector}{selected}. " if selected else sector_note
     return f"{abertura}{meio}{fechamento}".strip()
 
 
@@ -188,6 +180,7 @@ def generate_for_job(
     cv_cfg: dict,
     page=None,
     chrome_bin: str | None = None,
+    out_dir: Path | None = None,
 ) -> tuple[str, str]:
     tags = detect_tags(vaga, cv_cfg)
     subtitle = build_subtitle(vaga, tags, cv_cfg)
@@ -197,7 +190,8 @@ def generate_for_job(
 
     prefixo = common.slugify(cv_cfg.get("candidato", {}).get("prefixo_arquivo") or "Candidato", max_len=20)
     empresa_slug = common.slugify(vaga.get("Nome da Empresa") or "Empresa")
-    pdf_path = common.PERSONALIZADOS_DIR / f"CV_{prefixo}_{empresa_slug}_{job_id}.pdf"
+    target_dir = out_dir or common.PERSONALIZADOS_DIR
+    pdf_path = target_dir / f"CV_{prefixo}_{empresa_slug}_{job_id}.pdf"
 
     generate_cvs.render_one_page_pdf(
         cv_cfg,
@@ -222,7 +216,9 @@ def main() -> None:
     args = parser.parse_args()
 
     cv_cfg = common.load_curriculo_base(Path(args.config) if args.config else None)
-    common.PERSONALIZADOS_DIR.mkdir(parents=True, exist_ok=True)
+    perfil = common.load_perfil(required=False)
+    out_dir = common.resolve_profile_file(perfil, "personalizados_dir", common.PERSONALIZADOS_DIR)
+    out_dir.mkdir(parents=True, exist_ok=True)
     data = tracker.load_historico()
     vagas = data.get("vagas", {})
 
@@ -242,7 +238,7 @@ def main() -> None:
         print("Nenhuma vaga pendente de PDF personalizado.")
         return
 
-    print(f"Gerando {len(targets)} PDF(s) personalizado(s) em {common.PERSONALIZADOS_DIR}...")
+    print(f"Gerando {len(targets)} PDF(s) personalizado(s) em {out_dir}...")
     results: dict[str, str] = {}
     failed: dict[str, str] = {}
     chrome_bin = common.find_chrome_bin()
@@ -254,15 +250,19 @@ def main() -> None:
 
     if sync_playwright is not None:
         with sync_playwright() as pw:
-            launch_kwargs = {"headless": True}
-            if chrome_bin:
-                launch_kwargs["executable_path"] = chrome_bin
-            browser = pw.chromium.launch(**launch_kwargs)
+            browser = (
+                pw.chromium.launch(headless=True, executable_path=chrome_bin)
+                if chrome_bin
+                else pw.chromium.launch(headless=True)
+            )
             try:
                 page = browser.new_page()
                 for jid, v in targets:
                     try:
-                        _, pdf_str = generate_for_job(jid, v, cv_cfg, page=page, chrome_bin=chrome_bin)
+                        if out_dir != common.PERSONALIZADOS_DIR:
+                            _, pdf_str = generate_for_job(jid, v, cv_cfg, page=page, chrome_bin=chrome_bin, out_dir=out_dir)
+                        else:
+                            _, pdf_str = generate_for_job(jid, v, cv_cfg, page=page, chrome_bin=chrome_bin)
                         results[jid] = pdf_str
                     except Exception as exc:
                         failed[jid] = str(exc)
@@ -271,7 +271,11 @@ def main() -> None:
     else:
         with ThreadPoolExecutor(max_workers=3) as pool:
             futures = {
-                pool.submit(generate_for_job, jid, v, cv_cfg, None, chrome_bin): jid
+                (
+                    pool.submit(generate_for_job, jid, v, cv_cfg, None, chrome_bin, out_dir)
+                    if out_dir != common.PERSONALIZADOS_DIR
+                    else pool.submit(generate_for_job, jid, v, cv_cfg, None, chrome_bin)
+                ): jid
                 for jid, v in targets
             }
             for fut in as_completed(futures):

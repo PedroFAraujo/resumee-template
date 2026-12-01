@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "curriculo_base.schema.json",
+  "title": "Base de Currículo ATS (resumee-template)",
+  "type": "object",
+  "required": ["candidato", "experiencias", "curriculos_mestres"],
+  "additionalProperties": true,
+  "properties": {
+    "candidato": {
+      "type": "object",
+      "required": ["nome_completo", "prefixo_arquivo", "linha_contato"],
+      "additionalProperties": true,
+      "properties": {
+        "nome_completo": { "type": "string", "minLength": 1 },
+        "prefixo_arquivo": { "type": "string", "minLength": 1 },
+        "linha_contato": { "type": "string", "minLength": 1 },
+        "cor_destaque_hex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "idioma_html": { "type": "string", "minLength": 2 }
+      }
+    },
+    "verificacao_pdf": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "termos_obrigatorios": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "formacao": { "type": "array", "items": { "type": "string" } },
+    "idiomas_cursos": { "type": "array", "items": { "type": "string" } },
+    "tags_personalizacao": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["keywords", "subtitulo", "destaque_resumo", "skill"],
+        "additionalProperties": true,
+        "properties": {
+          "keywords": { "type": "array", "items": { "type": "string" } },
+          "subtitulo": { "type": "string" },
+          "destaque_resumo": { "type": "string" },
+          "skill": { "type": "string" }
+        }
+      }
+    },
+    "skills_padrao": { "type": "array", "items": { "type": "string" } },
+    "resumo_template": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "abertura": { "type": "string" },
+        "fechamento": { "type": "string" },
+        "conector_destaques": { "type": "string" },
+        "max_destaques": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "max_skills": { "type": "integer", "minimum": 1, "maximum": 20 }
+      }
+    },
+    "experiencias": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["empresa", "periodo", "cargo_padrao", "bullets"],
+        "additionalProperties": true,
+        "properties": {
+          "empresa": { "type": "string", "minLength": 1 },
+          "periodo": { "type": "string", "minLength": 1 },
+          "cargo_padrao": { "type": "string", "minLength": 1 },
+          "cargo_por_frente": { "type": "object", "additionalProperties": { "type": "string" } },
+          "max_bullets": { "type": "integer", "minimum": 1, "maximum": 10 },
+          "bullets": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["texto"],
+              "additionalProperties": true,
+              "properties": {
+                "texto": { "type": "string", "minLength": 1 },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "frentes": { "type": "array", "items": { "type": "string" } },
+                "prioridade": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "curriculos_mestres": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["frente", "slug", "subtitulo", "resumo", "skills"],
+        "additionalProperties": true,
+        "properties": {
+          "frente": { "type": "string", "minLength": 1 },
+          "slug": { "type": "string", "minLength": 1 },
+          "subtitulo": { "type": "string", "minLength": 1 },
+          "resumo": { "type": "string", "minLength": 1 },
+          "skills": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

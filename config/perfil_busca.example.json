@@ -1,4 +1,5 @@
 {
+  "$schema": "./schemas/perfil_busca.schema.json",
   "candidato": {
     "nome": "Maria Oliveira",
     "cidade": "São Paulo – SP",
@@ -42,6 +43,7 @@
       "São Caetano do Sul",
       "Diadema"
     ],
+    "estados_permitidos_presencial": [],
     "bairros_permitidos_presencial": [],
     "regioes_evitar_presencial": [],
     "bairros_evitar_presencial": [],
@@ -52,6 +54,7 @@
     "compatibilidade_minima_easy_apply": 70,
     "janela_diaria_horas": 24,
     "janela_primeira_busca_dias": 7,
+    "janela_dedup_dias": 30,
     "restricao_setor": "Nenhuma — buscar e candidatar em qualquer empresa, setor ou nicho com aderência real ao perfil (>= 70%).",
     "cargos_excluidos": [
       "Estágio",
@@ -95,8 +98,10 @@
       "pedreiro",
       "vaga teste"
     ],
+    "termos_fora_de_escopo": [],
     "termos_relevancia_titulo": [],
     "palavras_bonus_titulo": [],
+    "palavras_penalidade_titulo": [],
     "palavras_bonus_descricao": [],
     "areas_excluidas_observacao": "Regra por similaridade (não apenas correspondência exata): ignorar vagas cujo cargo ou escopo seja equivalente às áreas ou níveis listados em cargos_excluidos, excluir_senioridades e cargos_excluidos_condicionais.",
     "tipos_contrato_excluidos": ["PJ", "Pessoa Jurídica"],
@@ -282,7 +287,6 @@
     "planilha_xlsx": "planilhas/vagas_linkedin.xlsx",
     "planilha_csv": "planilhas/vagas_linkedin.csv",
     "historico_json": "planilhas/historico_vagas.json",
-    "personalizados_dir": "curriculos/personalizados",
-    "script_personalizacao": "scripts/tailor_cvs.py"
+    "personalizados_dir": "curriculos/personalizados"
   }
 }

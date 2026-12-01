@@ -11,7 +11,6 @@ import hashlib
 import json
 import re
 import sys
-import unicodedata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -28,6 +27,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import common  # noqa: E402
+import rules  # noqa: E402
 
 PLANILHAS_DIR = common.PLANILHAS_DIR
 XLSX_PATH = PLANILHAS_DIR / "vagas_linkedin.xlsx"
@@ -111,51 +111,20 @@ def date_sort_key(raw: str) -> str:
 
 
 def _strip_accents_lower(text: str) -> str:
-    norm = unicodedata.normalize("NFKD", str(text or ""))
-    return norm.encode("ascii", "ignore").decode("ascii").lower()
+    return rules.norm_text(text)
 
 
-GENERIC_COMPANIES = {
-    "confidencial",
-    "empresa confidencial",
-    "nao informado",
-    "sigilosa",
-    "empresa sigilosa",
-    "anonima",
-    "anonimo",
-}
+GENERIC_COMPANIES = set(rules.GENERIC_COMPANIES)
 
 
 def normalize_company_name(empresa: str) -> str:
     """Normaliza nome de empresa removendo acentos e sufixos societários."""
-    emp_raw = _strip_accents_lower(empresa)
-    emp_raw = re.sub(r"\bs\s*/\s*a\b|\bs\.?\s*a\.?\b", " ", emp_raw)
-    emp_clean = re.sub(
-        r"\b(ltda|eireli|epp|me|holding|participacoes)\b",
-        " ",
-        emp_raw,
-    )
-    emp = re.sub(r"[^a-z0-9]+", " ", emp_clean).strip()
-    if not emp:
-        emp = re.sub(r"[^a-z0-9]+", " ", emp_raw).strip()
-    return emp
+    return rules.normalize_company_name(empresa)
 
 
 def job_fingerprint(empresa: str, cargo: str) -> str:
     """Gera chave normalizada empresa::cargo para deduplicação cross-portal."""
-    emp = normalize_company_name(empresa)
-    if not emp or emp in GENERIC_COMPANIES:
-        return ""
-
-    title_raw = _strip_accents_lower(cargo)
-    title_raw = re.sub(r"\(\s*(remoto|remote|hibrido|hybrid|presencial|on[- ]site|pcd|sp|sao paulo)\s*\)", " ", title_raw)
-    title_raw = re.sub(r"\s*[-|–—/]\s*(grande\s+sao\s+paulo|sao\s+paulo\s*/?\s*sp|sao\s+paulo|sp|remoto|hibrido|presencial|pcd)\b.*$", "", title_raw)
-    title_raw = re.sub(r"\bpcd\b", " ", title_raw)
-    title = re.sub(r"[^a-z0-9]+", " ", title_raw).strip()
-
-    if not emp or not title:
-        return ""
-    return f"{emp}::{title}"
+    return rules.job_fingerprint(empresa, cargo)
 
 
 def _clean_tracking_url(url: str) -> str:
@@ -234,11 +203,26 @@ def extract_job_id(url: str, fallback_company: str = "", fallback_title: str = "
     return f"ext_{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:12]}"
 
 
+def _effective_historico_path(perfil: dict | None = None) -> Path:
+    if HISTORICO_PATH != common.HISTORICO_PATH:
+        return HISTORICO_PATH
+    cfg = perfil if perfil is not None else common.load_perfil(required=False)
+    return common.resolve_profile_file(cfg, "historico_json", common.HISTORICO_PATH)
+
+
+def _effective_export_paths(perfil: dict | None = None) -> tuple[Path, Path]:
+    cfg = perfil if perfil is not None else common.load_perfil(required=False)
+    xlsx_p = XLSX_PATH if XLSX_PATH != common.XLSX_PATH else common.resolve_profile_file(cfg, "planilha_xlsx", common.XLSX_PATH)
+    csv_p = CSV_PATH if CSV_PATH != common.CSV_PATH else common.resolve_profile_file(cfg, "planilha_csv", common.CSV_PATH)
+    return xlsx_p, csv_p
+
+
 def load_historico() -> dict:
-    PLANILHAS_DIR.mkdir(parents=True, exist_ok=True)
-    if not HISTORICO_PATH.exists():
+    hist_path = _effective_historico_path()
+    hist_path.parent.mkdir(parents=True, exist_ok=True)
+    if not hist_path.exists():
         return {"vagas": {}}
-    data = json.loads(HISTORICO_PATH.read_text(encoding="utf-8"))
+    data = json.loads(hist_path.read_text(encoding="utf-8"))
     if "vagas" not in data or not isinstance(data["vagas"], dict):
         data = {"vagas": {}}
     return data
@@ -260,8 +244,9 @@ def sanitize_spreadsheet_text(val: object) -> object:
 
 
 def save_historico(data: dict) -> None:
-    PLANILHAS_DIR.mkdir(parents=True, exist_ok=True)
-    common.atomic_write_json(HISTORICO_PATH, data)
+    hist_path = _effective_historico_path()
+    hist_path.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write_json(hist_path, data)
 
 
 def infer_origem(tipo_candidatura: str, link_vaga: str = "", observacoes: str = "") -> str:
@@ -437,11 +422,14 @@ def _populate_jobs_sheet(ws, sheet_rows: list[dict], styles: dict, perfil: dict)
 
 def export_tables(data: dict) -> None:
     perfil = common.load_perfil(required=False)
+    xlsx_path, csv_path = _effective_export_paths(perfil)
+    xlsx_path.parent.mkdir(parents=True, exist_ok=True)
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
     rows = list(data.get("vagas", {}).values())
     rows.sort(key=lambda r: (date_sort_key(r.get("Data", "")), r.get("Nome da Empresa", "")), reverse=True)
 
     # CSV com BOM UTF-8 para abertura perfeita no Excel
-    with CSV_PATH.open("w", encoding="utf-8-sig", newline="") as f:
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=COLUMNS)
         writer.writeheader()
         for r in rows:
@@ -528,14 +516,15 @@ def export_tables(data: dict) -> None:
     ws_leg.column_dimensions["B"].width = 26
     ws_leg.column_dimensions["C"].width = 92
 
-    wb.save(str(XLSX_PATH))
+    wb.save(str(xlsx_path))
 
 
 def cmd_init() -> None:
     data = load_historico()
     save_historico(data)
     export_tables(data)
-    print(f"Planilhas inicializadas: {XLSX_PATH} e {CSV_PATH} ({len(data['vagas'])} vagas).")
+    xlsx_path, csv_path = _effective_export_paths()
+    print(f"Planilhas inicializadas: {xlsx_path} e {csv_path} ({len(data['vagas'])} vagas).")
 
 
 def cmd_check_seen(job_id: str, url: str | None) -> None:
@@ -558,17 +547,13 @@ def cmd_upsert(json_input: str) -> None:
     items = payload if isinstance(payload, list) else [payload]
 
     data = load_historico()
-    today = dt.date.today()
-    active_fps: set[str] = set()
-    for existing in data["vagas"].values():
-        fp_ex = job_fingerprint(existing.get("Nome da Empresa", ""), existing.get("Cargo", ""))
-        if not fp_ex:
-            continue
-        st_ex = existing.get("Status", "")
-        d_ex = parse_date_any(existing.get("Data", ""))
-        is_recent = d_ex is not None and (today - d_ex).days <= 30
-        if st_ex in ("Aplicado", "Rejeitado") or is_recent:
-            active_fps.add(fp_ex)
+    perfil = common.load_perfil(required=False)
+    dedup_days = int(perfil.get("filtros_linkedin", {}).get("janela_dedup_dias") or 30)
+    active_fps = rules.active_seen_fingerprints(
+        data["vagas"],
+        window_days=dedup_days,
+        parse_date_fn=parse_date_any,
+    )
 
     added, updated, skipped_duplicates = 0, 0, 0
     for item in items:
@@ -593,6 +578,7 @@ def cmd_upsert(json_input: str) -> None:
 
     save_historico(data)
     export_tables(data)
+    xlsx_path, csv_path = _effective_export_paths(perfil)
     print(
         json.dumps(
             {
@@ -600,8 +586,8 @@ def cmd_upsert(json_input: str) -> None:
                 "updated": updated,
                 "skipped_duplicates": skipped_duplicates,
                 "total": len(data["vagas"]),
-                "xlsx": str(XLSX_PATH),
-                "csv": str(CSV_PATH),
+                "xlsx": str(xlsx_path),
+                "csv": str(csv_path),
             },
             ensure_ascii=False,
         )
@@ -618,14 +604,15 @@ def cmd_stats() -> None:
         fr = v.get("Frente") or "Sem Frente"
         by_status[st] = by_status.get(st, 0) + 1
         by_frente[fr] = by_frente.get(fr, 0) + 1
+    xlsx_path, csv_path = _effective_export_paths()
     print(
         json.dumps(
             {
                 "total": len(vagas),
                 "por_status": by_status,
                 "por_frente": by_frente,
-                "xlsx_exists": XLSX_PATH.exists(),
-                "csv_exists": CSV_PATH.exists(),
+                "xlsx_exists": xlsx_path.exists(),
+                "csv_exists": csv_path.exists(),
             },
             ensure_ascii=False,
             indent=2,

@@ -16,6 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import common  # noqa: E402
+import schemas  # noqa: E402
 
 
 def _copy_if_missing(src: Path, dst: Path) -> str:
@@ -71,29 +72,84 @@ def _check_tool(cmd: list[str], timeout: int = 15) -> bool:
     return res.returncode == 0
 
 
-def cmd_validate(as_json: bool = False) -> int:
-    """Valida arquivos de configuração, placeholders, ferramentas CLI e PDFs mestres."""
+def _check_mcp_config(mcp_path: Path | None = None) -> tuple[bool, list[str]]:
+    """Verifica se ~/.gemini/config/mcp_config.json aponta --output-dir do Playwright para o projeto."""
+    path = (mcp_path or Path("~/.gemini/config/mcp_config.json")).expanduser()
+    if not path.exists():
+        return False, [f"Arquivo MCP não encontrado ({path}) — configure o servidor 'playwright' antes de rodar no Antigravity."]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return False, [f"mcp_config.json com JSON inválido ({path}): {exc}"]
+
+    servers = raw.get("mcpServers") if isinstance(raw.get("mcpServers"), dict) else raw
+    pw = servers.get("playwright") if isinstance(servers, dict) else None
+    if not isinstance(pw, dict):
+        return False, [f"Servidor 'playwright' não configurado em {path}."]
+
+    args = [str(a) for a in (pw.get("args") or [])]
+    warnings: list[str] = []
+    expected_out = str(common.BASE_DIR / ".playwright-mcp")
+    if "--output-dir" in args:
+        idx = args.index("--output-dir")
+        actual_out = args[idx + 1] if idx + 1 < len(args) else ""
+        if actual_out and Path(actual_out).expanduser().resolve() != Path(expected_out).resolve():
+            warnings.append(f"mcp_config.json -> playwright --output-dir aponta para '{actual_out}' (esperado: '{expected_out}').")
+    else:
+        warnings.append(f"mcp_config.json -> playwright sem '--output-dir {expected_out}'.")
+
+    if "--allow-unrestricted-file-access" not in args:
+        warnings.append("mcp_config.json -> playwright sem '--allow-unrestricted-file-access' (necessário para upload de PDF no Easy Apply).")
+
+    return True, warnings
+
+
+def _check_cli_auth(perfil: dict, tools: dict) -> dict[str, str]:
+    """Verifica autenticação das CLIs habilitadas sem realizar mutações."""
+    auth_status: dict[str, str] = {}
+    gh_cfg = perfil.get("github", {}) if perfil else {}
+    if gh_cfg.get("habilitado", True) and tools.get("gh"):
+        try:
+            res = subprocess.run(
+                ["gh", "auth", "status"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            auth_status["gh"] = "authenticated" if res.returncode == 0 else "unauthenticated"
+        except subprocess.TimeoutExpired:
+            auth_status["gh"] = "timeout"
+    return auth_status
+
+
+def cmd_validate(as_json: bool = False, mcp_config_path: Path | None = None) -> int:
+    """Valida schemas, referências cruzadas, placeholders, MCP, ferramentas e CLIs."""
     common.load_dotenv()
     issues: list[str] = []
     warnings: list[str] = []
 
     perfil: dict = {}
     if not common.PERFIL_PATH.exists():
-        issues.append("config/perfil_busca.json não encontrado (rode `python3 scripts/setup.py`).")
+        issues.append(f"{common.PERFIL_PATH} não encontrado (rode `python3 scripts/setup.py`).")
     else:
         try:
             perfil = common.load_perfil()
+            for err in schemas.validate_schema(perfil, "perfil_busca.schema.json"):
+                issues.append(f"perfil_busca.json -> {err}")
         except json.JSONDecodeError as exc:
-            issues.append(f"config/perfil_busca.json com JSON inválido: {exc}")
+            issues.append(f"{common.PERFIL_PATH} com JSON inválido: {exc}")
 
     cv_cfg: dict = {}
     if not common.CURRICULO_BASE_PATH.exists():
-        issues.append("config/curriculo_base.json não encontrado (rode `python3 scripts/setup.py`).")
+        issues.append(f"{common.CURRICULO_BASE_PATH} não encontrado (rode `python3 scripts/setup.py`).")
     else:
         try:
             cv_cfg = common.load_curriculo_base()
+            for err in schemas.validate_schema(cv_cfg, "curriculo_base.schema.json"):
+                issues.append(f"curriculo_base.json -> {err}")
         except json.JSONDecodeError as exc:
-            issues.append(f"config/curriculo_base.json com JSON inválido: {exc}")
+            issues.append(f"{common.CURRICULO_BASE_PATH} com JSON inválido: {exc}")
 
     if perfil:
         cand = perfil.get("candidato", {})
@@ -128,6 +184,10 @@ def cmd_validate(as_json: bool = False) -> int:
             if not pdf_p.exists():
                 warnings.append(f"CV mestre da frente '{frente.get('nome')}' ainda não gerado: {pdf_p}")
 
+        cross_issues, cross_warnings = schemas.validate_cross_references(perfil, cv_cfg)
+        issues.extend(cross_issues)
+        warnings.extend(cross_warnings)
+
     if cv_cfg:
         cand_cv = cv_cfg.get("candidato", {})
         if common.is_placeholder(cand_cv.get("nome_completo")):
@@ -144,6 +204,13 @@ def cmd_validate(as_json: bool = False) -> int:
         "chrome_bin": common.find_chrome_bin(),
     }
 
+    mcp_ok, mcp_warnings = _check_mcp_config(mcp_config_path)
+    warnings.extend(mcp_warnings)
+
+    cli_auth = _check_cli_auth(perfil, tools)
+    if cli_auth.get("gh") in ("unauthenticated", "timeout"):
+        warnings.append("GitHub CLI (`gh`) não autenticado — rode `gh auth login --hostname github.com --web`.")
+
     ext_keys = {
         "SERPAPI_API_KEY": bool(os.environ.get("SERPAPI_API_KEY", "").strip()),
         "ADZUNA_APP_ID+KEY": bool(os.environ.get("ADZUNA_APP_ID", "").strip() and os.environ.get("ADZUNA_APP_KEY", "").strip()),
@@ -152,10 +219,14 @@ def cmd_validate(as_json: bool = False) -> int:
 
     report = {
         "base_dir": str(common.BASE_DIR),
+        "profile": common.PROFILE_NAME or "default",
+        "profile_dir": str(common.PROFILE_DIR),
         "valid": len(issues) == 0,
         "issues": issues,
         "warnings": warnings,
         "tools": tools,
+        "mcp_playwright_ok": mcp_ok,
+        "cli_auth": cli_auth,
         "external_api_keys": ext_keys,
     }
 
@@ -230,12 +301,17 @@ def cmd_install_skill(skill_name: str, dest_root: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Setup e validação do ecossistema resumee-template")
+    parser.add_argument("--profile", default=None, help="Nome opcional do perfil em profiles/<nome>/")
+    parser.add_argument("--profile-dir", default=None, help="Caminho explícito opcional para diretório do perfil")
     parser.add_argument("--validate", action="store_true", help="Valida configurações e ferramentas")
     parser.add_argument("--json", action="store_true", help="Saída em JSON (com --validate)")
     parser.add_argument("--install-skill", action="store_true", help="Instala a skill no diretório de skills do Antigravity")
     parser.add_argument("--skill-name", default="linkedin_vagas", help="Nome do comando/pasta da skill (padrão: linkedin_vagas)")
     parser.add_argument("--dest", default="~/.gemini/config/skills", help="Diretório raiz das skills")
     args = parser.parse_args()
+
+    if args.profile or args.profile_dir:
+        common.configure_profile(profile=args.profile, profile_dir=args.profile_dir)
 
     if args.install_skill:
         cmd_install_skill(args.skill_name, Path(args.dest))

@@ -190,7 +190,7 @@ function _rejeitarComModal(ss, sheet, row) {
     if (digitado) {
       motivo = digitado;
     }
-  } catch (err) {
+  } catch {
     // Fallback (ex.: edição pelo app mobile onde ui.prompt não é suportado)
     ss.toast(
       "Vaga movida para 'Histórico (Rejeitadas)'. Você pode digitar o motivo na coluna 'Motivo da Rejeição' (Coluna Q).",

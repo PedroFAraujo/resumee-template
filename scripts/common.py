@@ -4,15 +4,23 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import unicodedata
 from pathlib import Path
+from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+PERFIL_EXAMPLE_PATH = BASE_DIR / "config" / "perfil_busca.example.json"
+CURRICULO_BASE_EXAMPLE_PATH = BASE_DIR / "config" / "curriculo_base.example.json"
+
+PROFILE_NAME: str = ""
+PROFILE_DIR: Path = BASE_DIR
 CONFIG_DIR = BASE_DIR / "config"
 CURRICULOS_DIR = BASE_DIR / "curriculos"
 PERSONALIZADOS_DIR = CURRICULOS_DIR / "personalizados"
@@ -20,13 +28,122 @@ PLANILHAS_DIR = BASE_DIR / "planilhas"
 PLAYWRIGHT_DIR = BASE_DIR / ".playwright-mcp"
 
 PERFIL_PATH = CONFIG_DIR / "perfil_busca.json"
-PERFIL_EXAMPLE_PATH = CONFIG_DIR / "perfil_busca.example.json"
 CURRICULO_BASE_PATH = CONFIG_DIR / "curriculo_base.json"
-CURRICULO_BASE_EXAMPLE_PATH = CONFIG_DIR / "curriculo_base.example.json"
 FEEDBACK_PATH = CONFIG_DIR / "rejeicoes_feedback.json"
 HISTORICO_PATH = PLANILHAS_DIR / "historico_vagas.json"
+XLSX_PATH = PLANILHAS_DIR / "vagas_linkedin.xlsx"
+CSV_PATH = PLANILHAS_DIR / "vagas_linkedin.csv"
 ENV_PATH = BASE_DIR / ".env"
 EXTERNAL_JOBS_PATH = PLAYWRIGHT_DIR / "external_jobs.json"
+
+
+@dataclass(frozen=True)
+class ProfilePaths:
+    profile_name: str
+    profile_dir: Path
+    config_dir: Path
+    curriculos_dir: Path
+    personalizados_dir: Path
+    planilhas_dir: Path
+    playwright_dir: Path
+    perfil_path: Path
+    curriculo_base_path: Path
+    feedback_path: Path
+    historico_path: Path
+    xlsx_path: Path
+    csv_path: Path
+    env_path: Path
+    external_jobs_path: Path
+
+
+def configure_profile(profile: str | None = None, profile_dir: str | Path | None = None) -> ProfilePaths:
+    """Configura caminhos do projeto para o perfil padrão (raiz) ou para um perfil isolado."""
+    global PROFILE_NAME, PROFILE_DIR, CONFIG_DIR, CURRICULOS_DIR, PERSONALIZADOS_DIR
+    global PLANILHAS_DIR, PLAYWRIGHT_DIR, PERFIL_PATH, CURRICULO_BASE_PATH
+    global FEEDBACK_PATH, HISTORICO_PATH, XLSX_PATH, CSV_PATH, ENV_PATH, EXTERNAL_JOBS_PATH
+
+    raw_dir = str(profile_dir or os.environ.get("RESUMEE_PROFILE_DIR", "") or "").strip()
+    raw_name = str(profile or os.environ.get("RESUMEE_PROFILE", "") or "").strip()
+
+    if raw_dir:
+        pdir = Path(raw_dir).expanduser().resolve()
+        pname = slugify(pdir.name, max_len=40)
+        pw_dir = BASE_DIR / ".playwright-mcp" / "profiles" / pname
+    elif raw_name:
+        pname = slugify(raw_name, max_len=40)
+        pdir = BASE_DIR / "profiles" / pname
+        pw_dir = BASE_DIR / ".playwright-mcp" / "profiles" / pname
+    else:
+        pname = ""
+        pdir = BASE_DIR
+        pw_dir = BASE_DIR / ".playwright-mcp"
+
+    PROFILE_NAME = pname
+    PROFILE_DIR = pdir
+    CONFIG_DIR = pdir / "config"
+    CURRICULOS_DIR = pdir / "curriculos"
+    PERSONALIZADOS_DIR = CURRICULOS_DIR / "personalizados"
+    PLANILHAS_DIR = pdir / "planilhas"
+    PLAYWRIGHT_DIR = pw_dir
+
+    PERFIL_PATH = CONFIG_DIR / "perfil_busca.json"
+    CURRICULO_BASE_PATH = CONFIG_DIR / "curriculo_base.json"
+    FEEDBACK_PATH = CONFIG_DIR / "rejeicoes_feedback.json"
+    HISTORICO_PATH = PLANILHAS_DIR / "historico_vagas.json"
+    XLSX_PATH = PLANILHAS_DIR / "vagas_linkedin.xlsx"
+    CSV_PATH = PLANILHAS_DIR / "vagas_linkedin.csv"
+    ENV_PATH = pdir / ".env"
+    EXTERNAL_JOBS_PATH = PLAYWRIGHT_DIR / "external_jobs.json"
+
+    paths = ProfilePaths(
+        profile_name=PROFILE_NAME,
+        profile_dir=PROFILE_DIR,
+        config_dir=CONFIG_DIR,
+        curriculos_dir=CURRICULOS_DIR,
+        personalizados_dir=PERSONALIZADOS_DIR,
+        planilhas_dir=PLANILHAS_DIR,
+        playwright_dir=PLAYWRIGHT_DIR,
+        perfil_path=PERFIL_PATH,
+        curriculo_base_path=CURRICULO_BASE_PATH,
+        feedback_path=FEEDBACK_PATH,
+        historico_path=HISTORICO_PATH,
+        xlsx_path=XLSX_PATH,
+        csv_path=CSV_PATH,
+        env_path=ENV_PATH,
+        external_jobs_path=EXTERNAL_JOBS_PATH,
+    )
+
+    tracker_mod: Any = sys.modules.get("tracker")
+    if tracker_mod is not None:
+        tracker_mod.PLANILHAS_DIR = PLANILHAS_DIR
+        tracker_mod.XLSX_PATH = XLSX_PATH
+        tracker_mod.CSV_PATH = CSV_PATH
+        tracker_mod.HISTORICO_PATH = HISTORICO_PATH
+
+    prep_mod: Any = sys.modules.get("prepare_collector")
+    if prep_mod is not None:
+        prep_mod.DEFAULT_OUT = PLAYWRIGHT_DIR / "run_collector.js"
+        prep_mod.DEFAULT_FINISH_OUT = PLAYWRIGHT_DIR / "run_easy_apply_finish.js"
+
+    col_common: Any = sys.modules.get("collectors.common")
+    if col_common is not None:
+        col_common.PERFIL_PATH = PERFIL_PATH
+        col_common.FEEDBACK_PATH = FEEDBACK_PATH
+        col_common.ENV_PATH = ENV_PATH
+        col_common.DEFAULT_OUT = EXTERNAL_JOBS_PATH
+
+    return paths
+
+
+def resolve_profile_file(perfil: dict | None, key: str, default_path: Path) -> Path:
+    """Resolve override em perfil['arquivos'][key] relativo a PROFILE_DIR, ou retorna default_path."""
+    arquivos = (perfil or {}).get("arquivos")
+    if not isinstance(arquivos, dict):
+        return default_path
+    raw = str(arquivos.get(key) or "").strip()
+    if not raw:
+        return default_path
+    return resolve_path(raw)
 
 _PLACEHOLDER_MARKERS = (
     "seu_usuario_github",
@@ -45,30 +162,32 @@ _PLACEHOLDER_MARKERS = (
 
 
 def load_dotenv(env_path: Path | None = None) -> dict[str, str]:
-    """Carrega variáveis de um arquivo .env para o processo sem sobrescrever variáveis já definidas."""
-    path = env_path or ENV_PATH
+    """Carrega variáveis de .env (do perfil ativo e fallback da raiz) sem sobrescrever variáveis já definidas."""
+    candidates = [env_path] if env_path is not None else [ENV_PATH, *( [BASE_DIR / ".env"] if PROFILE_DIR != BASE_DIR else [] )]
     loaded: dict[str, str] = {}
-    if not path.exists():
-        return loaded
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    for path in candidates:
+        if not path.exists():
             continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        loaded[key] = value
-        if key and key not in os.environ:
-            os.environ[key] = value
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            if key not in loaded:
+                loaded[key] = value
+            if key and key not in os.environ:
+                os.environ[key] = value
     return loaded
 
 
 def resolve_path(raw: str | Path) -> Path:
-    """Resolve caminho relativo em relação à raiz do projeto, preservando caminhos absolutos."""
+    """Resolve caminho relativo em relação ao diretório do perfil ativo, preservando absolutos."""
     p = Path(raw)
-    return p if p.is_absolute() else (BASE_DIR / p)
+    return p if p.is_absolute() else (PROFILE_DIR / p)
 
 
 def is_placeholder(value: str | None) -> bool:
@@ -178,13 +297,17 @@ def load_curriculo_base(config_path: Path | None = None) -> dict:
 
 
 def get_linkedin_credentials(perfil: dict | None = None) -> tuple[str, str]:
-    """Obtém credenciais do LinkedIn priorizando .env/variáveis de ambiente e fallback no JSON."""
-    load_dotenv()
+    """Obtém credenciais do LinkedIn respeitando linkedin_auth.usar_env e fallback seguro."""
     auth = (perfil or {}).get("linkedin_auth", {})
-    env_email_key = str(auth.get("env_email") or "LINKEDIN_EMAIL").strip()
-    env_pass_key = str(auth.get("env_senha") or "LINKEDIN_PASSWORD").strip()
-    email = os.environ.get(env_email_key, "").strip()
-    password = os.environ.get(env_pass_key, "").strip()
+    usar_env = auth.get("usar_env", True) is not False
+    email = ""
+    password = ""
+    if usar_env:
+        load_dotenv()
+        env_email_key = str(auth.get("env_email") or "LINKEDIN_EMAIL").strip()
+        env_pass_key = str(auth.get("env_senha") or "LINKEDIN_PASSWORD").strip()
+        email = os.environ.get(env_email_key, "").strip()
+        password = os.environ.get(env_pass_key, "").strip()
     if not email or is_placeholder(email):
         email = str(auth.get("email") or "").strip()
     if not password or is_placeholder(password):
@@ -250,3 +373,6 @@ def slugify(text: str, max_len: int = 28) -> str:
     cleaned = ascii_lower(text)
     cleaned = re.sub(r"[^a-z0-9]+", "_", cleaned).strip("_")
     return cleaned[:max_len].strip("_") or "item"
+
+
+configure_profile()

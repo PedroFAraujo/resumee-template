@@ -236,61 +236,66 @@ O agente executará o ciclo completo:
 
 ## Referência Rápida de Comandos
 
+### CLI Unificado `resumee` (`pyproject.toml` + `uv.lock`)
+
 ```bash
-# Setup e validação
+# Setup, validação profunda (schemas, referências cruzadas, MCP e CLIs) e verificação anti-PII
+uv run resumee setup
+uv run resumee doctor
+uv run resumee check-pii
+
+# Gerar CVs mestres, preparar coletores e coletar fontes externas
+uv run resumee build-cvs
+uv run resumee prepare
+uv run --extra jobspy resumee collect-external --verify-links
+
+# Tracker, personalização de PDFs, GitHub Releases, Sheets e relatório
+uv run resumee tracker stats
+uv run resumee tailor --missing
+uv run resumee upload-pdfs
+uv run resumee sync pull
+uv run resumee sync push
+uv run resumee report --dry-run
+
+# Opcional: operar múltiplos perfis isolados no mesmo repositório (sem tocar na raiz)
+uv run resumee --profile ana setup
+uv run resumee --profile ana doctor
+```
+
+> Todos os comandos legados (`python3 scripts/<script>.py ...`) continuam funcionando normalmente.
+
+```bash
+# Comandos diretos legados (compatibilidade total)
 python3 scripts/setup.py
 python3 scripts/setup.py --validate
 python3 scripts/setup.py --install-skill --skill-name linkedin_vagas
-
-# Gerar currículos mestres (MD, DOCX e PDF 1 página)
 uv run --with python-docx --with pypdf --with playwright python3 scripts/generate_cvs.py
-
-# Tracker local de vagas
-uv run --with openpyxl python3 scripts/tracker.py init
 uv run --with openpyxl python3 scripts/tracker.py stats
-uv run --with openpyxl python3 scripts/tracker.py upsert --json vagas.json
-
-# Gerar PDFs personalizados para vagas sem PDF (ou para todas com --all)
 uv run --with playwright --with pypdf --with openpyxl python3 scripts/tailor_cvs.py --missing
-
-# Preparar scripts JS de coleta e Easy Apply
 python3 scripts/prepare_collector.py
-
-# Coleta externa multi-fontes (Gupy, Pandapé, Sólides, Indeed, Glassdoor e APIs)
-python3 scripts/collect_external_jobs.py --status
 uv run --with python-jobspy python3 scripts/collect_external_jobs.py --verify-links
-
-# Executar testes unitários
-uv run --with openpyxl --with python-jobspy python3 -W default -m unittest discover -s tests -v
-
-# Publicar PDFs novos no GitHub Releases
+uv run --extra dev python3 -W default -m unittest discover -s tests -v
 python3 scripts/upload_pdfs_release.py
-
-# Sincronizar Google Sheets
-uv run --with openpyxl python3 scripts/gsheets_sync.py init
 uv run --with openpyxl python3 scripts/gsheets_sync.py pull
 uv run --with openpyxl python3 scripts/gsheets_sync.py push
-
-# Simular ou enviar resumo por e-mail
 python3 scripts/send_report.py --dry-run
-python3 scripts/send_report.py
 ```
 
 ---
 
 ## Adaptando para Outras Pessoas
 
-Para configurar outra pessoa (ex.: amigo, cliente ou familiar):
-1. Crie uma nova cópia/clone do repositório para essa pessoa (ou use diretórios separados).
-2. Rode `python3 scripts/setup.py`.
-3. Preencha `config/perfil_busca.json`, `config/curriculo_base.json` e `.env` com os dados da pessoa.
-4. Rode `python3 scripts/setup.py --install-skill --skill-name linkedin_<nome>` para ter um comando dedicado (ex.: `/linkedin_ana`, `/linkedin_carlos`).
+Você pode criar uma cópia separada do repositório **ou** usar perfis isolados (`profiles/<nome>/`, ignorado pelo Git) no mesmo diretório:
+1. Rode `uv run resumee --profile ana setup` (ou `RESUMEE_PROFILE=ana python3 scripts/setup.py`).
+2. Preencha `profiles/ana/config/perfil_busca.json`, `profiles/ana/config/curriculo_base.json` e `profiles/ana/.env` (suporta `idioma_html`: `pt-BR`, `en-US` ou `es`).
+3. Valide com `uv run resumee --profile ana doctor`.
+4. Opcionalmente, instale uma skill dedicada com `python3 scripts/setup.py --profile ana --install-skill --skill-name linkedin_ana`.
 
 ---
 
 ## Segurança e Privacidade
 
-- Nunca faça commit de `.env`, `config/perfil_busca.json`, `config/curriculo_base.json`, `config/rejeicoes_feedback.json`, `planilhas/*.json|xlsx|csv` ou `curriculos/*.pdf|docx|md`.
+- Nunca faça commit de `.env`, `config/perfil_busca.json`, `config/curriculo_base.json`, `config/rejeicoes_feedback.json`, `profiles/`, `planilhas/*.json|xlsx|csv` ou `curriculos/*.pdf|docx|md`. Use `python3 scripts/check_pii.py` antes de qualquer commit.
 - Se você optar por publicar PDFs no GitHub Releases de um repositório público, lembre-se de que os PDFs ficarão acessíveis pelo link direto da release (útil para baixar de qualquer dispositivo). Caso prefira manter tudo estritamente local, defina `"habilitado": false` em `github` no `config/perfil_busca.json`.
 - O coletor e os scripts de Easy Apply **nunca** tentam contornar CAPTCHA ou 2FA — caso o LinkedIn solicite verificação, a execução para imediatamente para intervenção humana.
 

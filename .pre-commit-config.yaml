@@ -1,0 +1,24 @@
+repos:
+  - repo: local
+    hooks:
+      - id: check-pii
+        name: Guard anti-PII e segredos
+        entry: python3 scripts/check_pii.py
+        language: system
+        pass_filenames: false
+      - id: ruff-check
+        name: Ruff lint
+        entry: uv run --extra dev ruff check scripts tests
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: js-syntax
+        name: Node syntax check (JS templates)
+        entry: bash -c 'node --check scripts/easy_apply_open.js && node --check scripts/js/collector.template.js && node --check scripts/js/easy_apply_finish.template.js'
+        language: system
+        pass_filenames: false
+      - id: unittest
+        name: Suíte de testes unitários
+        entry: uv run --extra dev python3 -W default -m unittest discover -s tests -v
+        language: system
+        pass_filenames: false

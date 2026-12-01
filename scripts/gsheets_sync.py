@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -74,6 +75,7 @@ def _cell_str(
     bool_val: bool | None = None,
     underline: bool = False,
 ) -> dict:
+    user_val: dict[str, Any]
     if bool_val is not None:
         user_val = {"boolValue": bool_val}
     elif formula is not None:
@@ -528,7 +530,10 @@ def push_all(spreadsheet_id: str, account: str, perfil: dict) -> dict:
     add_tab_requests(TAB_REJEITADAS, rej_grid, is_job_tab=True)
     add_tab_requests(TAB_LEGENDA, leg_grid, is_job_tab=False)
 
-    pend_info = next((s for s in info_full.get("sheets", []) if s["properties"]["title"] == TAB_PENDENTES), {})
+    pend_info: dict[str, Any] = next(
+        (s for s in info_full.get("sheets", []) if s["properties"]["title"] == TAB_PENDENTES),
+        {},
+    )
     old_cf_count = len(pend_info.get("conditionalFormats", []))
     if old_cf_count:
         idx_add = next(i for i, req in enumerate(requests) if "addConditionalFormatRule" in req)

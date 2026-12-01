@@ -6,7 +6,6 @@ import datetime as dt
 import json
 import math
 import os
-import re
 from typing import Any
 from urllib.parse import urlencode
 
@@ -32,10 +31,14 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
         return []
 
     chips = "date_posted:today" if hours <= 36 else ("date_posted:3days" if hours <= 72 else "date_posted:week")
-    loc_cfg = str(cfg.get("localidade") or "Sao Paulo, State of Sao Paulo, Brazil").strip()
+    loc_cfg = str(cfg.get("localidade") or common.default_city_state_label(perfil) or common.default_country(perfil)).strip()
+    hl = str(cfg.get("hl") or common.default_language_code(perfil)).strip()
+    gl = str(cfg.get("gl") or "br").strip().lower()
+    country_remote = common.default_country(perfil)
     allowed_cities = _get_allowed_cities(perfil)
     allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
     restricted_regions = _get_restricted_regions(perfil)
+    outside_geo_spec = common.rules.build_outside_geo_spec(perfil)
     raw_items: list[dict[str, Any]] = []
     errors: list[str] = []
     query_runs = 0
@@ -48,7 +51,7 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
 
         runs = [(termo, loc_cfg, False)]
         if qitem.get("incluir_remoto"):
-            runs.append((f"{termo} remoto", "Brazil", True))
+            runs.append((f"{termo} remoto", country_remote, True))
 
         for q_str, loc_param, force_remote in runs:
             query_runs += 1
@@ -56,8 +59,8 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
                 "engine": "google_jobs",
                 "q": q_str,
                 "location": loc_param,
-                "hl": "pt",
-                "gl": "br",
+                "hl": hl,
+                "gl": gl,
                 "chips": chips,
                 "api_key": api_key,
             })
@@ -88,6 +91,7 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
                         allowed_cities=allowed_cities,
                         allowed_neighborhoods=allowed_neighborhoods,
                         restricted_regions=restricted_regions,
+                        outside_geo_spec=outside_geo_spec,
                     )
                     apply_opts = job.get("apply_options") or []
                     link = (apply_opts[0].get("link") if apply_opts and isinstance(apply_opts[0], dict) else "") or job.get("share_link") or ""
@@ -134,11 +138,12 @@ def collect_adzuna(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
         return []
 
     max_days = max(1, math.ceil(hours / 24))
-    loc_cfg = str(cfg.get("localidade") or "São Paulo").strip()
+    loc_cfg = str(cfg.get("localidade") or common.default_city_state_label(perfil)).strip()
     country = str(cfg.get("pais") or "br").strip().lower()
     allowed_cities = _get_allowed_cities(perfil)
     allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
     restricted_regions = _get_restricted_regions(perfil)
+    outside_geo_spec = common.rules.build_outside_geo_spec(perfil)
     raw_items: list[dict[str, Any]] = []
     errors: list[str] = []
     query_runs = 0
@@ -184,6 +189,7 @@ def collect_adzuna(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                         allowed_cities=allowed_cities,
                         allowed_neighborhoods=allowed_neighborhoods,
                         restricted_regions=restricted_regions,
+                        outside_geo_spec=outside_geo_spec,
                     )
                     link = str(job.get("redirect_url") or "").strip()
                     pub = str(job.get("created") or "")
@@ -224,10 +230,13 @@ def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
         stats["connectors"]["jooble"] = {"status": "skipped_missing_key", "env_var": env_var, "raw": 0}
         return []
 
-    loc_cfg = str(cfg.get("localidade") or "São Paulo").strip()
+    loc_cfg = str(cfg.get("localidade") or common.default_city_state_label(perfil)).strip()
+    jooble_host = str(cfg.get("host") or "br.jooble.org").strip()
+    country_remote = str(cfg.get("pais_remoto") or "Brasil").strip()
     allowed_cities = _get_allowed_cities(perfil)
     allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
     restricted_regions = _get_restricted_regions(perfil)
+    outside_geo_spec = common.rules.build_outside_geo_spec(perfil)
     raw_items: list[dict[str, Any]] = []
     errors: list[str] = []
     query_runs = 0
@@ -240,13 +249,13 @@ def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
 
         runs = [(termo, loc_cfg, False)]
         if qitem.get("incluir_remoto"):
-            runs.append((f"{termo} remoto", "Brasil", True))
+            runs.append((f"{termo} remoto", country_remote, True))
 
         for kw_q, loc_q, force_remote in runs:
             query_runs += 1
             try:
                 payload = common._post_json(
-                    f"https://br.jooble.org/api/{api_key}",
+                    f"https://{jooble_host}/api/{api_key}",
                     {"keywords": kw_q, "location": loc_q, "page": 1},
                     timeout=18,
                 )
@@ -267,6 +276,7 @@ def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                         allowed_cities=allowed_cities,
                         allowed_neighborhoods=allowed_neighborhoods,
                         restricted_regions=restricted_regions,
+                        outside_geo_spec=outside_geo_spec,
                     )
                     link = str(job.get("link") or "").strip()
                     source_name = str(job.get("source") or "Jooble").strip()

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 from urllib.parse import quote
@@ -26,11 +25,13 @@ def collect_solides_portal(perfil: dict, hours: int, stats: dict) -> list[dict[s
         return []
 
     termos = cfg.get("termos", [])
-    localidades = cfg.get("localidades", ["São Paulo - SP"])
+    inferred_loc = common.default_city_state_label(perfil)
+    localidades = cfg.get("localidades") or ([inferred_loc] if inferred_loc else [])
     incluir_remoto = bool(cfg.get("incluir_remoto", True))
     allowed_cities = _get_allowed_cities(perfil)
     allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
     restricted_regions = _get_restricted_regions(perfil)
+    outside_geo_spec = common.rules.build_outside_geo_spec(perfil)
     cutoff_dt = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)
     raw_items: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -102,6 +103,7 @@ def collect_solides_portal(perfil: dict, hours: int, stats: dict) -> list[dict[s
                         allowed_cities=allowed_cities,
                         allowed_neighborhoods=allowed_neighborhoods,
                         restricted_regions=restricted_regions,
+                        outside_geo_spec=outside_geo_spec,
                     )
 
                     jid_raw = j.get("id")

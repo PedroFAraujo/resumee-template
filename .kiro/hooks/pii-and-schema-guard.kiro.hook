@@ -1,0 +1,18 @@
+{
+  "enabled": true,
+  "name": "PII and Schema Guard",
+  "description": "Valida ausência de PII e conformidade dos exemplos com os JSON Schemas",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "config/*.example.json",
+      "config/schemas/*.schema.json",
+      "README.md"
+    ]
+  },
+  "then": {
+    "type": "runCommand",
+    "command": "python3 scripts/check_pii.py && python3 -c \"import json, sys; sys.path.insert(0, 'scripts'); import schemas; e = schemas.validate_schema(json.load(open('config/perfil_busca.example.json')), 'perfil_busca.schema.json') + schemas.validate_schema(json.load(open('config/curriculo_base.example.json')), 'curriculo_base.schema.json'); assert not e, e; print('Schemas OK')\""
+  }
+}

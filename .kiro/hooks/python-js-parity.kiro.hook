@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "name": "Python-JS Parity Check",
+  "description": "Roda testes de paridade e checagem de sintaxe JS ao editar regras compartilhadas ou templates JS",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "scripts/rules.py",
+      "scripts/tracker.py",
+      "scripts/collectors/filters.py",
+      "scripts/prepare_collector.py",
+      "scripts/js/*.js"
+    ]
+  },
+  "then": {
+    "type": "runCommand",
+    "command": "node --check scripts/js/collector.template.js && node --check scripts/js/easy_apply_finish.template.js && python3 -W default -m unittest tests.test_phase1_regressions.TestPrepareCollectorAndEasyApply tests.test_collectors_and_tracker.TestTracker.test_python_js_fingerprint_parity -v"
+  }
+}

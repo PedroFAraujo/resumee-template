@@ -7,7 +7,6 @@ import html
 import json
 import re
 import sys
-import unicodedata
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -18,6 +17,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import common as project_common  # noqa: E402
+import rules  # noqa: E402
 import tracker  # noqa: E402
 
 BASE_DIR = project_common.BASE_DIR
@@ -62,8 +62,50 @@ def load_dotenv_safe(env_path: Path | None = None) -> None:
 
 
 def norm_text(s: str) -> str:
-    nfkd = unicodedata.normalize("NFKD", str(s or ""))
-    return nfkd.encode("ascii", "ignore").decode("ascii").lower().strip()
+    return rules.norm_text(s)
+
+
+def default_state_name(perfil: dict | None) -> str:
+    """Infere nome do estado principal a partir do perfil (sem hardcode de UF única)."""
+    allowed = rules.infer_allowed_states(perfil)
+    if allowed:
+        first_uf = next(iter(sorted(allowed)))
+        state_norm = rules.BR_STATES_CATALOG[first_uf][0]
+        return state_norm.title()
+    return ""
+
+
+def default_city_state_label(perfil: dict | None) -> str:
+    """Infere localidade padrão a partir de candidato.cidade ou localidades configuradas."""
+    if not perfil:
+        return ""
+    cand_city = str(perfil.get("candidato", {}).get("cidade") or "").strip()
+    if cand_city and not project_common.is_placeholder(cand_city):
+        return cand_city
+    for loc in perfil.get("filtros_linkedin", {}).get("localidades") or []:
+        if isinstance(loc, dict):
+            loc_str = str(loc.get("location") or "").strip()
+            if loc_str and rules.norm_text(loc_str) not in ("brasil", "brazil"):
+                return loc_str
+    cities = perfil.get("filtros_linkedin", {}).get("cidades_permitidas_presencial") or []
+    if cities:
+        return str(cities[0]).strip()
+    return ""
+
+
+def default_country(perfil: dict | None) -> str:
+    if not perfil:
+        return "Brazil"
+    return str(perfil.get("filtros_linkedin", {}).get("pais") or "Brazil").strip()
+
+
+def default_language_code(perfil: dict | None) -> str:
+    if not perfil:
+        return "pt"
+    raw = str(perfil.get("filtros_linkedin", {}).get("idioma") or "").strip().lower()
+    if raw:
+        return raw.split("-")[0]
+    return "pt"
 
 
 def clean_html(raw: str, max_len: int = 2200) -> str:

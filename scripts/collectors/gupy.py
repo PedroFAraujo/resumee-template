@@ -28,11 +28,13 @@ def collect_gupy_portal(perfil: dict, hours: int, stats: dict) -> list[dict[str,
         return []
 
     termos = cfg.get("termos", [])
-    estados = cfg.get("estados", ["São Paulo"])
+    inferred_state = common.default_state_name(perfil)
+    estados = cfg.get("estados") or ([inferred_state] if inferred_state else [])
     incluir_remoto = bool(cfg.get("incluir_remoto", True))
     allowed_cities = _get_allowed_cities(perfil)
     allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
     restricted_regions = _get_restricted_regions(perfil)
+    outside_geo_spec = common.rules.build_outside_geo_spec(perfil)
     raw_items: list[dict[str, Any]] = []
     errors: list[str] = []
 
@@ -85,6 +87,7 @@ def collect_gupy_portal(perfil: dict, hours: int, stats: dict) -> list[dict[str,
                         allowed_cities=allowed_cities,
                         allowed_neighborhoods=allowed_neighborhoods,
                         restricted_regions=restricted_regions,
+                        outside_geo_spec=outside_geo_spec,
                     )
                     link = common._canonical_gupy_url(j.get("jobUrl", ""), job_id=j.get("id"))
                     cand = common._normalize_candidate(
@@ -130,6 +133,7 @@ def collect_gupy_empresas(
     allowed_cities = _get_allowed_cities(perfil)
     allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
     restricted_regions = _get_restricted_regions(perfil)
+    outside_geo_spec = common.rules.build_outside_geo_spec(perfil)
     excluir_temp = bool(perfil.get("filtros_linkedin", {}).get("excluir_temporario", True))
     excluir_pcd = bool(perfil.get("filtros_linkedin", {}).get("excluir_exclusiva_pcd", False))
     errors: list[str] = []
@@ -186,6 +190,7 @@ def collect_gupy_empresas(
                         allowed_cities=allowed_cities,
                         allowed_neighborhoods=allowed_neighborhoods,
                         restricted_regions=restricted_regions,
+                        outside_geo_spec=outside_geo_spec,
                     )
                     if not allowed_loc or restrita:
                         skipped_board_location += 1
@@ -239,11 +244,11 @@ def collect_gupy_empresas(
 
     raw_items: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = {pool.submit(_fetch_detail, e): e for e in shortlist}
-        for fut in as_completed(futs):
-            e = futs[fut]
+        detail_futs = {pool.submit(_fetch_detail, e): e for e in shortlist}
+        for d_fut in as_completed(detail_futs):
+            e = detail_futs[d_fut]
             try:
-                res = fut.result()
+                res = d_fut.result()
                 if res is not None:
                     raw_items.append(res)
             except Exception as exc:

@@ -17,6 +17,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import common as project_common  # noqa: E402
+import rules  # noqa: E402
 import tracker  # noqa: E402
 from collectors.apis import collect_adzuna, collect_jooble, collect_serpapi  # noqa: E402
 from collectors.common import (  # noqa: E402,F401
@@ -192,12 +193,8 @@ def main() -> None:
 
     vagas = historico.get("vagas", {})
     seen_ids = set(vagas.keys())
-    seen_fps = {
-        fp
-        for v in vagas.values()
-        for fp in [tracker.job_fingerprint(v.get("Nome da Empresa", ""), v.get("Cargo", ""))]
-        if fp
-    }
+    dedup_days = int(perfil.get("filtros_linkedin", {}).get("janela_dedup_dias") or 30)
+    seen_fps = rules.active_seen_fingerprints(vagas, window_days=dedup_days, parse_date_fn=tracker.parse_date_any)
 
     stats: dict[str, Any] = {
         "connectors": {},
@@ -212,6 +209,7 @@ def main() -> None:
         "skipped_temporary": 0,
         "skipped_salary": 0,
         "skipped_pj": 0,
+        "skipped_contract": 0,
         "skipped_weekend": 0,
         "skipped_closed_link": 0,
         "deduped_cross_source": 0,

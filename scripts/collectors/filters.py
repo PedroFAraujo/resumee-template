@@ -12,6 +12,7 @@ from .common import (
     norm_text,
     tracker,
 )
+import rules  # noqa: E402
 
 CLOSED_JOB_RE = re.compile(
     r"vaga\s+encerrada|esta\s+vaga\s+nao\s+esta\s+mais\s+disponivel|"
@@ -20,11 +21,11 @@ CLOSED_JOB_RE = re.compile(
 )
 
 KNOWN_EXTERNAL_STATES_RE = re.compile(
-    r"\b(?:minas gerais|mg|rio de janeiro|rj|parana|pr|rio grande do sul|rs|"
-    r"santa catarina|sc|bahia|ba|ceara|ce|pernambuco|pe|goias|go|"
-    r"distrito federal|df|brasilia|espirito santo|es|mato grosso|mt|ms|"
-    r"para|pa|amazonas|am|belo horizonte|curitiba|porto alegre|florianopolis|"
-    r"salvador|fortaleza|recife|goiania|campinas|sorocaba|ribeirao preto)\b"
+    r"\b(?:minas gerais|rio de janeiro|parana|rio grande do sul|santa catarina|bahia|"
+    r"ceara|pernambuco|goias|distrito federal|brasilia|espirito santo|mato grosso|"
+    r"amazonas|belo horizonte|curitiba|porto alegre|florianopolis|salvador|fortaleza|"
+    r"recife|goiania|campinas|sorocaba|ribeirao preto)\b|"
+    r"(?:,\s*|\s*[-/]\s*|\(\s*)(?:mg|rj|pr|rs|sc|ba|ce|pe|go|df|es|mt|ms|pa|am)(?:\s*\)|\b(?=\s*(?:,|-|/|$|\bbrasil\b|\bbrazil\b)))"
 )
 
 
@@ -167,20 +168,20 @@ def _matches_title_term(title_norm: str, term: str, force_boundary: bool = False
 def _is_excluded_title(title: str, perfil: dict) -> bool:
     filtros = perfil.get("filtros_linkedin", {})
     excluded_terms = [norm_text(t) for t in filtros.get("cargos_excluidos", [])]
-    cond_rules = [
-        {
-            "term": norm_text(r.get("termo", "")),
-            "levels": [norm_text(lvl) for lvl in r.get("excluir_niveis", [])],
-        }
+    cond_rules: list[tuple[str, list[str]]] = [
+        (
+            norm_text(r.get("termo", "")),
+            [norm_text(lvl) for lvl in r.get("excluir_niveis", [])],
+        )
         for r in filtros.get("cargos_excluidos_condicionais", [])
     ]
     t = norm_text(title)
     if any(_matches_title_term(t, term) for term in excluded_terms):
         return True
     return any(
-        _matches_title_term(t, rule["term"])
-        and any(_matches_title_term(t, lvl, force_boundary=True) for lvl in rule["levels"])
-        for rule in cond_rules
+        _matches_title_term(t, rule_term)
+        and any(_matches_title_term(t, lvl, force_boundary=True) for lvl in rule_levels)
+        for rule_term, rule_levels in cond_rules
     )
 
 
@@ -337,6 +338,10 @@ def _detect_weekend(cargo: str, desc: str) -> tuple[bool, str]:
     return (negated is None), trecho
 
 
+def _get_outside_geo_spec(perfil: dict | None) -> dict[str, list[str]]:
+    return rules.build_outside_geo_spec(perfil)
+
+
 def _evaluate_location(
     loc_str: str,
     workplace_type: str = "",
@@ -346,6 +351,8 @@ def _evaluate_location(
     allowed_cities: tuple[str, ...] | None = None,
     allowed_neighborhoods: tuple[str, ...] | None = None,
     restricted_regions: tuple[str, ...] | None = None,
+    outside_geo_spec: dict[str, list[str]] | None = None,
+    perfil: dict | None = None,
 ) -> tuple[bool, bool, str]:
     """Retorna (allowed, cidade_restrita_presencial, label_formatado)."""
     raw_loc = str(loc_str or "").strip()
@@ -393,7 +400,11 @@ def _evaluate_location(
 
     if neighborhoods and any(re.search(rf"\b{re.escape(nb)}\b", first_seg) for nb in neighborhoods):
         rest_loc = norm_text(f"{raw_state} {' '.join(re.split(r'[,/|–—-]', raw_loc)[1:])}")
-        if KNOWN_EXTERNAL_STATES_RE.search(rest_loc) and not any(c in rest_loc for c in cities):
+        geo_spec = outside_geo_spec if outside_geo_spec is not None else (rules.build_outside_geo_spec(perfil) if perfil else None)
+        if geo_spec is not None:
+            if rules.matches_outside_geo(rest_loc, geo_spec) and not any(c in rest_loc for c in cities):
+                return False, False, label
+        elif KNOWN_EXTERNAL_STATES_RE.search(rest_loc) and not any(c in rest_loc for c in cities):
             return False, False, label
         return True, False, label
 
@@ -431,6 +442,9 @@ def _compute_heuristic_score(
     for bonus_kw in _norm_list(filtros.get("palavras_bonus_titulo")):
         if bonus_kw in title_norm:
             score += 8
+    for pen_kw in _norm_list(filtros.get("palavras_penalidade_titulo")):
+        if re.search(rf"(?<!\w){re.escape(pen_kw)}(?!\w)", title_norm) if len(pen_kw) <= 4 else (pen_kw in title_norm):
+            score -= 12
     for bonus_kw in _norm_list(filtros.get("palavras_bonus_descricao")):
         if bonus_kw in desc_norm or bonus_kw in title_norm:
             score += 5
@@ -438,10 +452,6 @@ def _compute_heuristic_score(
     nivel = norm_text(filtros.get("nivel") or "")
     if nivel and re.search(rf"\b{re.escape(nivel)}\b", title_norm):
         score += 10
-    if re.search(r"\banalista\b|\bespecialista\b", title_norm):
-        score += 6
-    if re.search(r"\bauxiliar\b", title_norm):
-        score -= 12
 
     if "remoto" in loc or "hibrido" in loc:
         score += 7
@@ -528,6 +538,11 @@ def filter_and_dedupe(
         is_pj, pj_trecho = _detect_pj(job["cargo"], job["descricao"]) if exclude_pj else (False, "")
         if is_pj:
             stats["skipped_pj"] += 1
+            continue
+
+        other_contract = rules.detect_other_excluded_contract(job["cargo"], job["descricao"], excluded_contracts)
+        if other_contract:
+            stats["skipped_contract"] = stats.get("skipped_contract", 0) + 1
             continue
 
         exige_wk, wk_trecho = _detect_weekend(job["cargo"], job["descricao"]) if exclude_weekends else (False, "")

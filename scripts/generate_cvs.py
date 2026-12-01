@@ -10,11 +10,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 try:
     from pypdf import PdfReader
 except ImportError:  # pragma: no cover - necessário apenas para validar PDFs
-    PdfReader = None  # type: ignore[assignment]
+    PdfReader = None  # type: ignore[misc,assignment]
 
 try:
     from docx import Document
@@ -24,10 +25,10 @@ try:
     from docx.shared import Inches, Pt, RGBColor
 except ImportError:  # pragma: no cover - necessário apenas ao gerar .docx
     Document = None  # type: ignore[assignment]
-    WD_ALIGN_PARAGRAPH = None  # type: ignore[assignment]
+    WD_ALIGN_PARAGRAPH = None  # type: ignore[misc,assignment]
     OxmlElement = None  # type: ignore[assignment]
     qn = None  # type: ignore[assignment]
-    Inches = Pt = RGBColor = None  # type: ignore[assignment]
+    Inches = Pt = RGBColor = None  # type: ignore[misc,assignment]
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -41,6 +42,56 @@ SCALE_A4_BOX_PX = (
     (707, 1062),  # scale 1: margins 8.5/11.5/7.5/11.5 mm @ 96dpi
     (714, 1069),  # scale 2: margins 7.5/10.5/6.5/10.5 mm @ 96dpi
 )
+
+
+CV_I18N_LABELS: dict[str, dict[str, str]] = {
+    "pt": {
+        "summary": "Resumo Profissional",
+        "experience": "Experiência Profissional",
+        "education": "Formação Acadêmica",
+        "skills": "Conhecimentos e Ferramentas",
+        "languages_courses": "Idiomas e Cursos",
+        "summary_connector": "reunindo ",
+        "default_role": "Profissional",
+        "default_company": "organização",
+        "default_opening": "Profissional direcionado(a) à posição de {cargo} ({empresa}). ",
+    },
+    "en": {
+        "summary": "Professional Summary",
+        "experience": "Professional Experience",
+        "education": "Education",
+        "skills": "Skills & Tools",
+        "languages_courses": "Languages & Certifications",
+        "summary_connector": "bringing ",
+        "default_role": "Professional",
+        "default_company": "organization",
+        "default_opening": "Professional targeting the {cargo} role at {empresa}. ",
+    },
+    "es": {
+        "summary": "Resumen Profesional",
+        "experience": "Experiencia Profesional",
+        "education": "Formación Académica",
+        "skills": "Conocimientos y Herramientas",
+        "languages_courses": "Idiomas y Cursos",
+        "summary_connector": "reuniendo ",
+        "default_role": "Profesional",
+        "default_company": "organización",
+        "default_opening": "Profesional orientado(a) a la posición de {cargo} ({empresa}). ",
+    },
+}
+
+
+def get_cv_labels(cfg: dict) -> dict[str, str]:
+    """Resolve rótulos de seção e conectores por candidato.idioma_html com override opcional."""
+    raw_lang = str(cfg.get("candidato", {}).get("idioma_html") or "pt-BR").strip().lower()
+    lang_prefix = raw_lang.split("-")[0]
+    base = dict(CV_I18N_LABELS.get(lang_prefix, CV_I18N_LABELS["pt"]))
+    custom = cfg.get("rotulos_secoes") or {}
+    if isinstance(custom, dict):
+        for k, v in custom.items():
+            if k in base and str(v or "").strip():
+                base[k] = str(v)
+    return base
 
 
 def _sanitize_hex_color(raw: str | None) -> str:
@@ -89,16 +140,17 @@ def render_markdown(cfg: dict, cv: dict, experiences: list[dict]) -> str:
     contact_line = cand["linha_contato"]
     education = cfg.get("formacao", [])
     idiomas_cursos = cfg.get("idiomas_cursos", [])
+    labels = get_cv_labels(cfg)
 
     lines = [
         f"# {name}",
         f"**{cv['subtitulo']}**",
         contact_line,
         "",
-        "## RESUMO PROFISSIONAL",
+        f"## {labels['summary'].upper()}",
         cv["resumo"],
         "",
-        "## EXPERIÊNCIA PROFISSIONAL",
+        f"## {labels['experience'].upper()}",
     ]
     for exp in experiences:
         lines.append(f"### {exp['company']} | {exp['period']}")
@@ -106,14 +158,14 @@ def render_markdown(cfg: dict, cv: dict, experiences: list[dict]) -> str:
         for b in exp["bullets"]:
             lines.append(f"- {b}")
         lines.append("")
-    lines.append("## FORMAÇÃO ACADÊMICA")
+    lines.append(f"## {labels['education'].upper()}")
     for ed in education:
         lines.append(f"- {ed}")
     lines.append("")
-    lines.append("## CONHECIMENTOS E FERRAMENTAS")
+    lines.append(f"## {labels['skills'].upper()}")
     lines.append(cv["skills"])
     lines.append("")
-    lines.append("## IDIOMAS E CURSOS")
+    lines.append(f"## {labels['languages_courses'].upper()}")
     for ic in idiomas_cursos:
         lines.append(f"- {ic}")
     lines.append("")
@@ -132,7 +184,7 @@ def _set_paragraph_bottom_border(paragraph, color_hex: str = "164E78", sz: str =
     p_pr.append(p_bdr)
 
 
-def _add_section_heading(doc: Document, title: str, accent: RGBColor, border_hex: str) -> None:
+def _add_section_heading(doc: Any, title: str, accent: Any, border_hex: str) -> None:
     p = doc.add_paragraph()
     p.paragraph_format.space_before = Pt(6)
     p.paragraph_format.space_after = Pt(2)
@@ -196,7 +248,8 @@ def render_docx(cfg: dict, cv: dict, experiences: list[dict], path: Path) -> Non
     r_c.font.color.rgb = muted
     _set_paragraph_bottom_border(p_contact, accent_hex, "8")
 
-    _add_section_heading(doc, "RESUMO PROFISSIONAL", accent, accent_hex)
+    labels = get_cv_labels(cfg)
+    _add_section_heading(doc, labels["summary"].upper(), accent, accent_hex)
     p_sum = doc.add_paragraph()
     p_sum.paragraph_format.space_before = Pt(1)
     p_sum.paragraph_format.space_after = Pt(3)
@@ -206,7 +259,7 @@ def render_docx(cfg: dict, cv: dict, experiences: list[dict], path: Path) -> Non
     r_sum.font.size = Pt(9.2)
     r_sum.font.color.rgb = dark
 
-    _add_section_heading(doc, "EXPERIÊNCIA PROFISSIONAL", accent, accent_hex)
+    _add_section_heading(doc, labels["experience"].upper(), accent, accent_hex)
     for exp in experiences:
         p_comp = doc.add_paragraph()
         p_comp.paragraph_format.space_before = Pt(4)
@@ -241,7 +294,7 @@ def render_docx(cfg: dict, cv: dict, experiences: list[dict], path: Path) -> Non
             r_b.font.size = Pt(8.9)
             r_b.font.color.rgb = dark
 
-    _add_section_heading(doc, "FORMAÇÃO ACADÊMICA", accent, accent_hex)
+    _add_section_heading(doc, labels["education"].upper(), accent, accent_hex)
     for ed in education:
         p_ed = doc.add_paragraph()
         p_ed.paragraph_format.space_before = Pt(0)
@@ -251,7 +304,7 @@ def render_docx(cfg: dict, cv: dict, experiences: list[dict], path: Path) -> Non
         r_ed.font.size = Pt(9.0)
         r_ed.font.color.rgb = dark
 
-    _add_section_heading(doc, "CONHECIMENTOS E FERRAMENTAS", accent, accent_hex)
+    _add_section_heading(doc, labels["skills"].upper(), accent, accent_hex)
     p_sk = doc.add_paragraph()
     p_sk.paragraph_format.space_before = Pt(1)
     p_sk.paragraph_format.space_after = Pt(2)
@@ -261,7 +314,7 @@ def render_docx(cfg: dict, cv: dict, experiences: list[dict], path: Path) -> Non
     r_sk.font.size = Pt(9.0)
     r_sk.font.color.rgb = dark
 
-    _add_section_heading(doc, "IDIOMAS E CURSOS", accent, accent_hex)
+    _add_section_heading(doc, labels["languages_courses"].upper(), accent, accent_hex)
     for ic in idiomas_cursos:
         p_ic = doc.add_paragraph()
         p_ic.paragraph_format.space_before = Pt(0)
@@ -289,6 +342,7 @@ def render_html(cfg: dict, subtitle: str, summary: str, skills: str, experiences
     contact_line = cand["linha_contato"]
     accent = _sanitize_hex_color(cand.get("cor_destaque_hex"))
     lang = cand.get("idioma_html") or "pt-BR"
+    labels = get_cv_labels(cfg)
     education = cfg.get("formacao", [])
     idiomas_cursos = cfg.get("idiomas_cursos", [])
 
@@ -412,19 +466,19 @@ def render_html(cfg: dict, subtitle: str, summary: str, skills: str, experiences
   <div class="subtitle">{html.escape(subtitle)}</div>
   <div class="contact">{html.escape(contact_line)}</div>
 
-  <h2>Resumo Profissional</h2>
+  <h2>{html.escape(labels['summary'])}</h2>
   <p class="summary">{html.escape(summary)}</p>
 
-  <h2>Experiência Profissional</h2>
+  <h2>{html.escape(labels['experience'])}</h2>
   {"".join(exp_blocks)}
 
-  <h2>Formação Acadêmica</h2>
+  <h2>{html.escape(labels['education'])}</h2>
   {edu_html}
 
-  <h2>Conhecimentos e Ferramentas</h2>
+  <h2>{html.escape(labels['skills'])}</h2>
   <div class="skills">{html.escape(skills)}</div>
 
-  <h2>Idiomas e Cursos</h2>
+  <h2>{html.escape(labels['languages_courses'])}</h2>
   {cursos_html}
 
   <div class="footer">{html.escape(name)}</div>
@@ -537,10 +591,11 @@ def main() -> None:
 
     if sync_playwright is not None:
         with sync_playwright() as pw:
-            launch_kwargs = {"headless": True}
-            if chrome_bin:
-                launch_kwargs["executable_path"] = chrome_bin
-            browser = pw.chromium.launch(**launch_kwargs)
+            browser = (
+                pw.chromium.launch(headless=True, executable_path=chrome_bin)
+                if chrome_bin
+                else pw.chromium.launch(headless=True)
+            )
             try:
                 page = browser.new_page()
                 for cv in cvs:

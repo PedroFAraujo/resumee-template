@@ -688,7 +688,7 @@ class TestCvsAndTailor(unittest.TestCase):
             }
         }
 
-        def fake_gen(jid: str, _v: dict, _cfg: dict, page=None, chrome_bin=None):
+        def fake_gen(jid: str, _v: dict, _cfg: dict, page=None, chrome_bin=None, **_kwargs):
             if jid == "fail_2":
                 raise AssertionError("excedeu 1 página")
             return jid, "/tmp/ok_1.pdf"

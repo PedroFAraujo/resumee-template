@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Instalar dependências (dev + runtime)
+        run: uv sync --extra dev --frozen
+
+      - name: Guard anti-PII e validação dos exemplos contra JSON Schemas
+        run: |
+          uv run python3 scripts/check_pii.py
+          uv run python3 -c "import json, sys; sys.path.insert(0, 'scripts'); import schemas; e1 = schemas.validate_schema(json.load(open('config/perfil_busca.example.json')), 'perfil_busca.schema.json'); e2 = schemas.validate_schema(json.load(open('config/curriculo_base.example.json')), 'curriculo_base.schema.json'); assert not e1 and not e2, (e1, e2); print('Schemas OK')"
+
+      - name: Ruff lint e Mypy
+        run: |
+          uv run --extra dev ruff check scripts tests
+          uv run --extra dev mypy scripts
+
+      - name: Validação JS/Apps Script (node --check + eslint)
+        run: |
+          node --check scripts/easy_apply_open.js
+          node --check scripts/js/collector.template.js
+          node --check scripts/js/easy_apply_finish.template.js
+          npx --yes eslint@9 scripts/easy_apply_open.js scripts/js/*.js scripts/sheets_auto_move.gs
+
+      - name: Testes unitários e paridade Python x Node
+        run: uv run --extra dev python3 -W default -m unittest discover -s tests -v

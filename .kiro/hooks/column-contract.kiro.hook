@@ -1,0 +1,18 @@
+{
+  "enabled": true,
+  "name": "Spreadsheet Column Contract",
+  "description": "Verifica consistência das 18 colunas entre tracker, gsheets_sync e Apps Script",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "scripts/tracker.py",
+      "scripts/gsheets_sync.py",
+      "scripts/sheets_auto_move.gs"
+    ]
+  },
+  "then": {
+    "type": "runCommand",
+    "command": "python3 -W default -m unittest tests.test_collectors_and_tracker.TestTracker.test_infer_origem_columns_and_sheets_wrap tests.test_phase1_regressions.TestSyncAndReport -v"
+  }
+}

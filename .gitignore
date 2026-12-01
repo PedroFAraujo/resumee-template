@@ -25,6 +25,7 @@ htmlcov/
 __pycache__/
 *.pyc
 .venv/
+*.egg-info/
 .DS_Store
 
 # Arquivos temporários de execução
@@ -33,3 +34,6 @@ __pycache__/
 overflow.json
 vagas_tmp*.json
 vagas_final*.json
+
+# Perfis multi-candidato opcionais
+profiles/

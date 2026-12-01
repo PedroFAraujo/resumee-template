@@ -43,11 +43,12 @@ def collect_jobspy_site(site: str, perfil: dict, hours: int, stats: dict) -> lis
 
     queries = cfg.get("queries", [])
     limit = int(cfg.get("results_per_query") or 12)
-    base_loc = str(cfg.get("localidade") or "São Paulo, SP").strip()
-    country = str(cfg.get("pais") or "Brazil").strip()
+    base_loc = str(cfg.get("localidade") or common.default_city_state_label(perfil) or "").strip()
+    country = str(cfg.get("pais") or common.default_country(perfil)).strip()
     allowed_cities = _get_allowed_cities(perfil)
     allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
     restricted_regions = _get_restricted_regions(perfil)
+    outside_geo_spec = common.rules.build_outside_geo_spec(perfil)
     raw_items: list[dict[str, Any]] = []
     errors: list[str] = []
 
@@ -56,9 +57,11 @@ def collect_jobspy_site(site: str, perfil: dict, hours: int, stats: dict) -> lis
         frente = str(qitem.get("frente") or "")
         if not termo:
             continue
-        locs = [base_loc]
+        locs = [base_loc] if base_loc else []
         if qitem.get("incluir_remoto") and site == "indeed":
             locs.append(country)
+        if not locs:
+            locs = [country]
 
         for loc in locs:
             if idx > 0 or loc != locs[0]:
@@ -94,6 +97,7 @@ def collect_jobspy_site(site: str, perfil: dict, hours: int, stats: dict) -> lis
                         allowed_cities=allowed_cities,
                         allowed_neighborhoods=allowed_neighborhoods,
                         restricted_regions=restricted_regions,
+                        outside_geo_spec=outside_geo_spec,
                     )
                     desc = _safe_str(rec.get("description"))
                     pub = _safe_str(rec.get("date_posted")) or dt.date.today().isoformat()
