@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import re
@@ -99,6 +100,8 @@ def _cell_str(
     formula: str | None = None,
     bool_val: bool | None = None,
     underline: bool = False,
+    font_size: int = 10,
+    valign: str = "TOP",
 ) -> dict:
     user_val: dict[str, Any]
     if bool_val is not None:
@@ -110,7 +113,7 @@ def _cell_str(
 
     text_fmt: dict = {
         "fontFamily": "Calibri",
-        "fontSize": 10,
+        "fontSize": font_size,
         "bold": bold,
         "foregroundColor": _hex_to_rgb(fg_hex),
     }
@@ -120,12 +123,44 @@ def _cell_str(
     fmt: dict = {
         "textFormat": text_fmt,
         "horizontalAlignment": halign,
-        "verticalAlignment": "TOP",
+        "verticalAlignment": valign,
         "wrapStrategy": "WRAP" if wrap else "CLIP",
     }
     if bg_hex:
         fmt["backgroundColor"] = _hex_to_rgb(bg_hex)
     return {"userEnteredValue": user_val, "userEnteredFormat": fmt}
+
+
+def _cell_num(
+    val: int | float,
+    *,
+    bg_hex: str | None = None,
+    fg_hex: str = "1F2937",
+    bold: bool = False,
+    halign: str = "RIGHT",
+    font_size: int = 10,
+    valign: str = "MIDDLE",
+    num_type: str = "NUMBER",
+    num_pattern: str = "#,##0",
+) -> dict:
+    fmt: dict[str, Any] = {
+        "textFormat": {
+            "fontFamily": "Calibri",
+            "fontSize": font_size,
+            "bold": bold,
+            "foregroundColor": _hex_to_rgb(fg_hex),
+        },
+        "horizontalAlignment": halign,
+        "verticalAlignment": valign,
+        "numberFormat": {"type": num_type, "pattern": num_pattern},
+    }
+    if bg_hex:
+        fmt["backgroundColor"] = _hex_to_rgb(bg_hex)
+    return {"userEnteredValue": {"numberValue": val}, "userEnteredFormat": fmt}
+
+
+def _border_spec(hex_color: str, style: str = "SOLID") -> dict[str, Any]:
+    return {"style": style, "color": _hex_to_rgb(hex_color)}
 
 
 def _row_job_id(r: dict) -> str:
@@ -265,54 +300,461 @@ def _build_legend_rows() -> list[dict]:
     return grid_rows
 
 
-def _build_metrics_rows(data: dict, perfil: dict) -> list[dict]:
-    """Constrói linhas para a aba opcional Métricas."""
+def _empty_cell() -> dict:
+    return {"userEnteredValue": {"stringValue": ""}, "userEnteredFormat": {"backgroundColor": _hex_to_rgb("FFFFFF")}}
+
+
+def _metrics_table_spec(
+    rows_out: list[list[dict]],
+    merges: list[tuple[int, int, int, int]],
+    borders: list[tuple[int, int, int, int, str, str | None]],
+    *,
+    section_title: str,
+    headers: list[str],
+    records: list[list[dict]],
+) -> tuple[int, int]:
+    """Adiciona uma tabela numérica tipada no bloco esquerdo do dashboard e retorna (header_row, end_row)."""
+    sec_row = len(rows_out)
+    num_cols = len(headers)
+    sec_cells = [_cell_str(section_title, bg_hex="FFFFFF", fg_hex="164E78", bold=True, font_size=11, valign="MIDDLE")]
+    sec_cells.extend(_empty_cell() for _ in range(num_cols - 1))
+    rows_out.append(sec_cells)
+    if num_cols > 1:
+        merges.append((sec_row, sec_row + 1, 0, num_cols))
+
+    hdr_row = len(rows_out)
+    rows_out.append([
+        _cell_str(
+            h,
+            bg_hex="164E78",
+            fg_hex="FFFFFF",
+            bold=True,
+            halign=("LEFT" if idx == 0 else "RIGHT"),
+            font_size=10,
+            valign="MIDDLE",
+        )
+        for idx, h in enumerate(headers)
+    ])
+
+    for i, rec_cells in enumerate(records):
+        bg = "FFFFFF" if i % 2 == 0 else "F8FAFC"
+        for cell in rec_cells:
+            cell.setdefault("userEnteredFormat", {})["backgroundColor"] = _hex_to_rgb(bg)
+        rows_out.append(rec_cells)
+
+    end_row = len(rows_out)
+    borders.append((hdr_row, end_row, 0, num_cols, "CBD5E1", None))
+    rows_out.append([])
+    return hdr_row, end_row
+
+
+def _build_metrics_charts(
+    sid: int,
+    *,
+    total: int,
+    status_bounds: tuple[int, int],
+    origem_bounds: tuple[int, int],
+    frente_bounds: tuple[int, int],
+    reasons_bounds: tuple[int, int],
+    has_origem: bool,
+    has_frente: bool,
+    has_reasons: bool,
+) -> list[dict]:
+    """Gera especificações addChart nativas para os gráficos do dashboard, pulando tabelas vazias."""
+    charts: list[dict] = []
+
+    def _src(r0: int, r1: int, c0: int, c1: int) -> dict:
+        return {"sourceRange": {"sources": [{"sheetId": sid, "startRowIndex": r0, "endRowIndex": r1, "startColumnIndex": c0, "endColumnIndex": c1}]}}
+
+    def _pos(row_idx: int, col_idx: int, width: int, height: int) -> dict:
+        return {
+            "overlayPosition": {
+                "anchorCell": {"sheetId": sid, "rowIndex": row_idx, "columnIndex": col_idx},
+                "offsetXPixels": 0,
+                "offsetYPixels": 0,
+                "widthPixels": width,
+                "heightPixels": height,
+            }
+        }
+
+    # 1) Rosca (Donut — PIE com pieHole=0.55): Distribuição de Status
+    if total > 0:
+        st_hdr, st_end = status_bounds
+        st_data_start = st_hdr + 1
+        charts.append({
+            "addChart": {
+                "chart": {
+                    "spec": {
+                        "title": "Distribuição de Status",
+                        "pieChart": {
+                            "legendPosition": "RIGHT_LEGEND",
+                            "pieHole": 0.55,
+                            "domain": _src(st_data_start, st_end, 0, 1),
+                            "series": _src(st_data_start, st_end, 1, 2),
+                        },
+                    },
+                    "position": _pos(6, 7, 425, 260),
+                }
+            }
+        })
+
+    # 2) Colunas Empilhadas (COLUMN stacked): Distribuição por Frente
+    if has_frente:
+        fr_hdr, fr_end = frente_bounds
+        charts.append({
+            "addChart": {
+                "chart": {
+                    "spec": {
+                        "title": "Distribuição por Frente",
+                        "basicChart": {
+                            "chartType": "COLUMN",
+                            "legendPosition": "BOTTOM_LEGEND",
+                            "stackedType": "STACKED",
+                            "headerCount": 1,
+                            "axis": [
+                                {"position": "BOTTOM_AXIS", "title": "Frente"},
+                                {"position": "LEFT_AXIS", "title": "Vagas"},
+                            ],
+                            "domains": [{"domain": _src(fr_hdr, fr_end, 0, 1)}],
+                            "series": [
+                                {"series": _src(fr_hdr, fr_end, 2, 3), "targetAxis": "LEFT_AXIS", "color": _hex_to_rgb("16A34A")},
+                                {"series": _src(fr_hdr, fr_end, 3, 4), "targetAxis": "LEFT_AXIS", "color": _hex_to_rgb("DC2626")},
+                                {"series": _src(fr_hdr, fr_end, 4, 5), "targetAxis": "LEFT_AXIS", "color": _hex_to_rgb("D97706")},
+                            ],
+                        },
+                    },
+                    "position": _pos(6, 11, 425, 260),
+                }
+            }
+        })
+
+    # 3) Barras Empilhadas (BAR stacked): Funil por Origem
+    if has_origem:
+        or_hdr, or_end = origem_bounds
+        charts.append({
+            "addChart": {
+                "chart": {
+                    "spec": {
+                        "title": "Funil por Origem",
+                        "basicChart": {
+                            "chartType": "BAR",
+                            "legendPosition": "BOTTOM_LEGEND",
+                            "stackedType": "STACKED",
+                            "headerCount": 1,
+                            "axis": [
+                                {"position": "LEFT_AXIS", "title": "Origem"},
+                                {"position": "BOTTOM_AXIS", "title": "Vagas"},
+                            ],
+                            "domains": [{"domain": _src(or_hdr, or_end, 0, 1)}],
+                            "series": [
+                                {"series": _src(or_hdr, or_end, 2, 3), "targetAxis": "BOTTOM_AXIS", "color": _hex_to_rgb("16A34A")},
+                                {"series": _src(or_hdr, or_end, 3, 4), "targetAxis": "BOTTOM_AXIS", "color": _hex_to_rgb("DC2626")},
+                                {"series": _src(or_hdr, or_end, 4, 5), "targetAxis": "BOTTOM_AXIS", "color": _hex_to_rgb("D97706")},
+                            ],
+                        },
+                    },
+                    "position": _pos(19, 7, 425, 280),
+                }
+            }
+        })
+
+    # 4) Barras Horizontais (BAR): Top Motivos de Rejeição
+    if has_reasons:
+        rs_hdr, rs_end = reasons_bounds
+        charts.append({
+            "addChart": {
+                "chart": {
+                    "spec": {
+                        "title": "Top Motivos de Rejeição",
+                        "basicChart": {
+                            "chartType": "BAR",
+                            "legendPosition": "NO_LEGEND",
+                            "stackedType": "NOT_STACKED",
+                            "headerCount": 1,
+                            "axis": [
+                                {"position": "LEFT_AXIS", "title": "Motivo"},
+                                {"position": "BOTTOM_AXIS", "title": "Quantidade"},
+                            ],
+                            "domains": [{"domain": _src(rs_hdr, rs_end, 0, 1)}],
+                            "series": [
+                                {"series": _src(rs_hdr, rs_end, 1, 2), "targetAxis": "BOTTOM_AXIS", "color": _hex_to_rgb("164E78")},
+                            ],
+                        },
+                    },
+                    "position": _pos(19, 11, 425, 280),
+                }
+            }
+        })
+
+    return charts
+
+
+def _build_metrics_dashboard_requests(
+    sid: int,
+    sheet_info: dict,
+    data: dict,
+    perfil: dict,
+) -> list[dict]:
+    """Constrói batchUpdate completo para o dashboard visual da aba Métricas (idempotente)."""
+    prop = sheet_info.get("properties") or {}
+    cur_rows = int(prop.get("gridProperties", {}).get("rowCount") or 100)
+    cur_cols = int(prop.get("gridProperties", {}).get("columnCount") or 26)
+
     db_path = tracker._effective_db_path(perfil)
     runs = storage.get_latest_runs(db_path, limit=10)
     metrics: dict[str, Any] = tracker.compute_metrics(data, runs=runs)
     summary: dict[str, Any] = metrics.get("summary") or {}
     by_origem: dict[str, dict[str, Any]] = metrics.get("by_origem") or {}
+    by_frente: dict[str, dict[str, Any]] = metrics.get("by_frente") or {}
     top_reasons: list[dict[str, Any]] = metrics.get("top_rejection_reasons") or []
 
-    grid_rows = [{
-        "values": [
-            _cell_str(h, bg_hex="164E78", fg_hex="FFFFFF", bold=True, halign="CENTER")
-            for h in ("Dimensão", "Categoria", "Quantidade / Valor")
+    total = int(summary.get("total") or 0)
+    aplicadas = int(summary.get("aplicadas") or 0)
+    rejeitadas = int(summary.get("rejeitadas") or 0)
+    pendentes = int(summary.get("pendentes") or 0)
+    externas = int(summary.get("externas") or 0)
+    pendentes_manual = int(summary.get("pendentes_manual") or 0)
+    taxa_aplic = float(summary.get("taxa_aplicacao_pct") or 0.0)
+    taxa_rejeic = float(summary.get("taxa_rejeicao_pct") or 0.0)
+    comp_media = float(summary.get("compatibilidade_media") or 0.0)
+
+    target_cols = 15  # Colunas A–O
+    requests: list[dict] = []
+
+    # 1) Limpeza idempotente: remover gráficos existentes, desmesclar e limpar células
+    for chart in sheet_info.get("charts") or []:
+        if isinstance(chart, dict) and chart.get("chartId") is not None:
+            requests.append({"deleteEmbeddedObject": {"objectId": chart["chartId"]}})
+
+    requests.append({
+        "unmergeCells": {
+            "range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": cur_rows, "startColumnIndex": 0, "endColumnIndex": cur_cols}
+        }
+    })
+    requests.append({
+        "updateCells": {
+            "range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": cur_rows, "startColumnIndex": 0, "endColumnIndex": cur_cols},
+            "fields": "userEnteredValue,userEnteredFormat,dataValidation",
+        }
+    })
+
+    # 2) Construção da grade (Topo: Linhas 0..4 | Espaçador: 5 | Tabelas A..F a partir da Linha 6)
+    merges: list[tuple[int, int, int, int]] = []
+    borders: list[tuple[int, int, int, int, str, str | None]] = []
+
+    ts_label = f"Atualizado em {dt.datetime.now().strftime('%d/%m/%Y %H:%M')}"
+    row0 = [_empty_cell() for _ in range(target_cols)]
+    row0[0] = _cell_str("Dashboard de Vagas — Métricas", bg_hex="F8FAFC", fg_hex="164E78", bold=True, font_size=13, valign="MIDDLE")
+    for c in range(1, 11):
+        row0[c] = _cell_str("", bg_hex="F8FAFC", valign="MIDDLE")
+    row0[11] = _cell_str(ts_label, bg_hex="F8FAFC", fg_hex="64748B", halign="RIGHT", font_size=9, valign="MIDDLE")
+    for c in range(12, target_cols):
+        row0[c] = _cell_str("", bg_hex="F8FAFC", valign="MIDDLE")
+    merges.append((0, 1, 0, 11))
+    merges.append((0, 1, 11, target_cols))
+
+    row1: list[dict] = []
+    row2 = [_empty_cell() for _ in range(target_cols)]
+    row3 = [_empty_cell() for _ in range(target_cols)]
+    row4 = [_empty_cell() for _ in range(target_cols)]
+
+    cards = [
+        (0, 2, "TOTAL DE VAGAS", total, "NUMBER", "#,##0", f"{len(by_origem)} origens • {len(by_frente)} frentes", "F8FAFC", "164E78", "164E78"),
+        (2, 4, "APLICADAS", aplicadas, "NUMBER", "#,##0", f"{taxa_aplic:.1f}% do total", "F0FDF4", "15803D", "15803D"),
+        (4, 6, "REJEITADAS", rejeitadas, "NUMBER", "#,##0", f"{taxa_rejeic:.1f}% do total", "FEF2F2", "B91C1C", "B91C1C"),
+        (7, 11, "PENDENTES / EXTERNAS", pendentes, "NUMBER", "#,##0", f"{externas} externas • {pendentes_manual} manual", "FFFBEB", "B45309", "B45309"),
+        (11, 15, "COMPATIBILIDADE MÉDIA", round(comp_media / 100.0, 4), "PERCENT", "0.0%", "média das vagas", "F8FAFC", "0F172A", "334155"),
+    ]
+    for c0, c1, title_txt, val, n_type, n_pat, sub_txt, bg, fg, accent in cards:
+        row2[c0] = _cell_str(title_txt, bg_hex=bg, fg_hex="64748B", bold=True, halign="CENTER", font_size=8, valign="BOTTOM")
+        row3[c0] = _cell_num(val, bg_hex=bg, fg_hex=fg, bold=True, halign="CENTER", font_size=18, valign="MIDDLE", num_type=n_type, num_pattern=n_pat)
+        row4[c0] = _cell_str(sub_txt, bg_hex=bg, fg_hex="475569", halign="CENTER", font_size=9, valign="TOP")
+        for c in range(c0 + 1, c1):
+            row2[c] = _cell_str("", bg_hex=bg)
+            row3[c] = _cell_str("", bg_hex=bg)
+            row4[c] = _cell_str("", bg_hex=bg)
+        if c1 - c0 > 1:
+            merges.append((2, 3, c0, c1))
+            merges.append((3, 4, c0, c1))
+            merges.append((4, 5, c0, c1))
+        borders.append((2, 5, c0, c1, "E2E8F0", accent))
+
+    rows_out: list[list[dict]] = [row0, row1, row2, row3, row4, []]
+
+    # 3) Tabelas numéricas reais na esquerda (Colunas A..F)
+    orig_records = [
+        [
+            _cell_str(str(orig), bold=True, valign="MIDDLE"),
+            _cell_num(int(vals.get("total") or 0)),
+            _cell_num(int(vals.get("aplicadas") or 0), fg_hex="15803D"),
+            _cell_num(int(vals.get("rejeitadas") or 0), fg_hex="B91C1C"),
+            _cell_num(int(vals.get("pendentes") or 0), fg_hex="B45309"),
+            _cell_num(
+                round(int(vals.get("aplicadas") or 0) / max(1, int(vals.get("total") or 0)), 4) if int(vals.get("total") or 0) else 0.0,
+                num_type="PERCENT",
+                num_pattern="0.0%",
+            ),
         ]
-    }]
-    for label, key in (
-        ("Total de Vagas", "total"),
-        ("Aplicadas", "aplicadas"),
-        ("Rejeitadas", "rejeitadas"),
-        ("Pendentes / Externas", "pendentes"),
-        ("Taxa de Aplicação (%)", "taxa_aplicacao_pct"),
-        ("Taxa de Rejeição (%)", "taxa_rejeicao_pct"),
-        ("Compatibilidade Média (%)", "compatibilidade_media"),
-    ):
-        grid_rows.append({
-            "values": [
-                _cell_str("Resumo", bold=True),
-                _cell_str(label),
-                _cell_str(str(summary.get(key, 0)), halign="CENTER"),
-            ]
+        for orig, vals in by_origem.items()
+    ]
+    origem_bounds = _metrics_table_spec(
+        rows_out,
+        merges,
+        borders,
+        section_title="Funil por Origem",
+        headers=["Origem", "Total", "Aplicadas", "Rejeitadas", "Pendentes", "Taxa Aplic. (%)"],
+        records=orig_records,
+    )
+
+    frente_records = [
+        [
+            _cell_str(str(fr), bold=True, valign="MIDDLE"),
+            _cell_num(int(vals.get("total") or 0)),
+            _cell_num(int(vals.get("aplicadas") or 0), fg_hex="15803D"),
+            _cell_num(int(vals.get("rejeitadas") or 0), fg_hex="B91C1C"),
+            _cell_num(int(vals.get("pendentes") or 0), fg_hex="B45309"),
+            _cell_num(
+                round(int(vals.get("aplicadas") or 0) / max(1, int(vals.get("total") or 0)), 4) if int(vals.get("total") or 0) else 0.0,
+                num_type="PERCENT",
+                num_pattern="0.0%",
+            ),
+        ]
+        for fr, vals in by_frente.items()
+    ]
+    frente_bounds = _metrics_table_spec(
+        rows_out,
+        merges,
+        borders,
+        section_title="Funil por Frente",
+        headers=["Frente", "Total", "Aplicadas", "Rejeitadas", "Pendentes", "Taxa Aplic. (%)"],
+        records=frente_records,
+    )
+
+    reason_records = [
+        [
+            _cell_str(str(item.get("motivo") or ""), valign="MIDDLE"),
+            _cell_num(int(item.get("count") or 0), fg_hex="B91C1C", bold=True),
+        ]
+        for item in top_reasons[:10]
+    ]
+    reasons_bounds = _metrics_table_spec(
+        rows_out,
+        merges,
+        borders,
+        section_title="Top Motivos de Rejeição",
+        headers=["Motivo", "Quantidade"],
+        records=reason_records,
+    )
+
+    status_records = [
+        [_cell_str("Aplicadas", fg_hex="15803D", bold=True, valign="MIDDLE"), _cell_num(aplicadas)],
+        [_cell_str("Rejeitadas", fg_hex="B91C1C", bold=True, valign="MIDDLE"), _cell_num(rejeitadas)],
+        [_cell_str("Pendentes / Externas", fg_hex="B45309", bold=True, valign="MIDDLE"), _cell_num(pendentes)],
+    ]
+    status_bounds = _metrics_table_spec(
+        rows_out,
+        merges,
+        borders,
+        section_title="Distribuição de Status",
+        headers=["Status", "Quantidade"],
+        records=status_records,
+    )
+
+    target_rows = max(len(rows_out) + 2, 38)
+    requests.append({
+        "updateSheetProperties": {
+            "properties": {
+                "sheetId": sid,
+                "gridProperties": {
+                    "rowCount": target_rows,
+                    "columnCount": target_cols,
+                    "frozenRowCount": 0,
+                    "hideGridlines": True,
+                },
+            },
+            "fields": "gridProperties(rowCount,columnCount,frozenRowCount,hideGridlines)",
+        }
+    })
+    requests.append({
+        "updateCells": {
+            "rows": [{"values": r} for r in rows_out],
+            "fields": "userEnteredValue,userEnteredFormat",
+            "start": {"sheetId": sid, "rowIndex": 0, "columnIndex": 0},
+        }
+    })
+
+    for r0, r1, c0, c1 in merges:
+        requests.append({
+            "mergeCells": {
+                "range": {"sheetId": sid, "startRowIndex": r0, "endRowIndex": r1, "startColumnIndex": c0, "endColumnIndex": c1},
+                "mergeType": "MERGE_ALL",
+            }
         })
-    for orig, counts in by_origem.items():
-        grid_rows.append({
-            "values": [
-                _cell_str("Origem"),
-                _cell_str(str(orig)),
-                _cell_str(f"Total: {counts.get('total', 0)} | Aplicadas: {counts.get('aplicadas', 0)} | Rejeitadas: {counts.get('rejeitadas', 0)}"),
-            ]
+
+    # Linha divisória sutil no topo + bordas dos cards e tabelas
+    requests.append({
+        "updateBorders": {
+            "range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": target_cols},
+            "bottom": _border_spec("CBD5E1", "SOLID"),
+        }
+    })
+    for r0, r1, c0, c1, border_hex, top_accent in borders:
+        thin = _border_spec(border_hex, "SOLID")
+        top_b = _border_spec(top_accent, "SOLID_MEDIUM") if top_accent else thin
+        border_req: dict[str, Any] = {
+            "range": {"sheetId": sid, "startRowIndex": r0, "endRowIndex": r1, "startColumnIndex": c0, "endColumnIndex": c1},
+            "top": top_b,
+            "bottom": thin,
+            "left": thin,
+            "right": thin,
+        }
+        if not top_accent:
+            border_req["innerHorizontal"] = _border_spec("E2E8F0", "SOLID")
+            border_req["innerVertical"] = _border_spec("E2E8F0", "SOLID")
+        requests.append({"updateBorders": border_req})
+
+    # Larguras e alturas
+    col_widths = [220, 95, 95, 95, 95, 115, 24, 108, 108, 108, 108, 108, 108, 108, 108]
+    for c_idx, px in enumerate(col_widths):
+        requests.append({
+            "updateDimensionProperties": {
+                "range": {"sheetId": sid, "dimension": "COLUMNS", "startIndex": c_idx, "endIndex": c_idx + 1},
+                "properties": {"pixelSize": px},
+                "fields": "pixelSize",
+            }
         })
-    for item in top_reasons[:10]:
-        grid_rows.append({
-            "values": [
-                _cell_str("Motivo Rejeição"),
-                _cell_str(str(item.get("motivo", ""))),
-                _cell_str(str(item.get("count", 0)), halign="CENTER"),
-            ]
+    row_heights = [36, 12, 22, 38, 22, 16]
+    for r_idx, px in enumerate(row_heights):
+        requests.append({
+            "updateDimensionProperties": {
+                "range": {"sheetId": sid, "dimension": "ROWS", "startIndex": r_idx, "endIndex": r_idx + 1},
+                "properties": {"pixelSize": px},
+                "fields": "pixelSize",
+            }
         })
-    return grid_rows
+    requests.append({
+        "updateDimensionProperties": {
+            "range": {"sheetId": sid, "dimension": "ROWS", "startIndex": 6, "endIndex": target_rows},
+            "properties": {"pixelSize": 24},
+            "fields": "pixelSize",
+        }
+    })
+
+    # 4) Gráficos nativos à direita (H+)
+    requests.extend(
+        _build_metrics_charts(
+            sid,
+            total=total,
+            status_bounds=status_bounds,
+            origem_bounds=origem_bounds,
+            frente_bounds=frente_bounds,
+            reasons_bounds=reasons_bounds,
+            has_origem=bool(by_origem),
+            has_frente=bool(by_frente),
+            has_reasons=bool(top_reasons),
+        )
+    )
+    return requests
 
 
 def _ensure_tabs(spreadsheet_id: str, account: str, *, include_metrics: bool = False) -> tuple[dict[str, dict], dict]:
@@ -871,7 +1313,12 @@ def push_all(
 
     add_full_rebuild_tab_requests(TAB_LEGENDA, _build_legend_rows(), is_job_tab=False)
     if include_metrics and TAB_METRICAS in by_title:
-        add_full_rebuild_tab_requests(TAB_METRICAS, _build_metrics_rows(data, perfil), is_job_tab=False)
+        metrics_info: dict[str, Any] = next(
+            (s for s in info_full.get("sheets", []) if s.get("properties", {}).get("title") == TAB_METRICAS),
+            {},
+        )
+        sid_met = int(by_title[TAB_METRICAS].get("sheetId", 0))
+        requests.extend(_build_metrics_dashboard_requests(sid_met, metrics_info, data, perfil))
 
     if rebuilt_pendentes:
         pend_info: dict[str, Any] = next(

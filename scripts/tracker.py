@@ -711,6 +711,7 @@ def compute_metrics(
     by_origem: dict[str, dict[str, int]] = {}
     by_frente: dict[str, dict[str, int]] = {}
     reason_counts: dict[str, int] = {}
+    reason_variants: dict[str, dict[str, int]] = {}
 
     for v in vagas:
         raw_comp = str(v.get("Compatibilidade (%)") or "").replace("%", "").strip()
@@ -736,13 +737,35 @@ def compute_metrics(
                 b["pendentes"] += 1
 
         if st == "Rejeitado":
-            motivo = str(v.get("Motivo da Rejeição") or "").strip()
-            if motivo:
-                reason_counts[motivo] = reason_counts.get(motivo, 0) + 1
+            motivo_raw = re.sub(r"\s+", " ", str(v.get("Motivo da Rejeição") or "")).strip()
+            if motivo_raw:
+                norm_key = common.ascii_lower(motivo_raw)
+                reason_counts[norm_key] = reason_counts.get(norm_key, 0) + 1
+                variants = reason_variants.setdefault(norm_key, {})
+                variants[motivo_raw] = variants.get(motivo_raw, 0) + 1
+
+    def _pick_reason_label(norm_key: str) -> str:
+        variants = reason_variants.get(norm_key, {})
+        best = max(
+            variants.items(),
+            key=lambda item: (
+                item[1],
+                0 if (len(item[0]) > 3 and item[0].isupper()) else 1,
+                1 if any(ord(ch) > 127 for ch in item[0]) else 0,
+                1 if item[0][:1].isupper() else 0,
+                item[0],
+            ),
+        )[0]
+        if best and best[:1].islower():
+            return best[0].upper() + best[1:]
+        return best
 
     top_reasons = [
-        {"motivo": m, "count": cnt}
-        for m, cnt in sorted(reason_counts.items(), key=lambda item: (-item[1], item[0]))[:10]
+        {"motivo": _pick_reason_label(k), "count": cnt}
+        for k, cnt in sorted(
+            reason_counts.items(),
+            key=lambda item: (-item[1], _pick_reason_label(item[0]).casefold()),
+        )[:10]
     ]
 
     conn_health: dict[str, dict] = {}

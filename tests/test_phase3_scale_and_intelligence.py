@@ -146,6 +146,23 @@ class TestSqliteAndTrackerAnalytics(unittest.TestCase):
             self.assertEqual(metrics["top_rejection_reasons"][0]["motivo"], "Salário baixo")
             self.assertIn("serpapi", metrics["connectors_health"])
 
+    def test_compute_metrics_normalizes_rejection_reasons_case_insensitively(self) -> None:
+        sample = {
+            "vagas": {
+                "r1": {"Status": "Rejeitado", "Motivo da Rejeição": "Barueri presencial", "Origem": "LinkedIn"},
+                "r2": {"Status": "Rejeitado", "Motivo da Rejeição": "Barueri Presencial", "Origem": "LinkedIn"},
+                "r3": {"Status": "Rejeitado", "Motivo da Rejeição": "  BARUERI   presencial ", "Origem": "LinkedIn"},
+                "r4": {"Status": "Rejeitado", "Motivo da Rejeição": "temporario", "Origem": "Gupy"},
+                "r5": {"Status": "Rejeitado", "Motivo da Rejeição": "Temporário", "Origem": "Gupy"},
+            }
+        }
+        metrics = tracker.compute_metrics(sample)
+        reasons = {r["motivo"].casefold(): r for r in metrics["top_rejection_reasons"]}
+        self.assertEqual(len(metrics["top_rejection_reasons"]), 2)
+        self.assertEqual(reasons["barueri presencial"]["count"], 3)
+        self.assertEqual(metrics["top_rejection_reasons"][1]["motivo"], "Temporário")
+        self.assertEqual(metrics["top_rejection_reasons"][1]["count"], 2)
+
 
 class TestResilientHttpAndCollectors(unittest.TestCase):
     def setUp(self) -> None:
@@ -558,6 +575,61 @@ class TestIncrementalGoogleSheetsSync(unittest.TestCase):
             self.assertEqual(res["updated_observations"], 1)
             self.assertEqual(hist_data["vagas"]["gupy_10"]["Status"], "Não Aplicado (Externo)")
             self.assertEqual(hist_data["vagas"]["gupy_10"]["Observações"], "Nota manual do usuário")
+
+    def test_metrics_dashboard_cards_tables_idempotent_charts_and_empty_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            perfil_tmp = json.loads(json.dumps(self.perfil))
+            perfil_tmp.setdefault("arquivos", {})["db_sqlite"] = str(tmp / "vagas.db")
+
+            data = {
+                "vagas": {
+                    "j1": {"Status": "Aplicado", "Frente": "Sistemas", "Origem": "LinkedIn", "Compatibilidade (%)": "88"},
+                    "j2": {"Status": "Rejeitado", "Frente": "Suprimentos", "Origem": "Gupy", "Compatibilidade (%)": "72", "Motivo da Rejeição": "Barueri presencial"},
+                    "j3": {"Status": "Rejeitado", "Frente": "Suprimentos", "Origem": "LinkedIn", "Compatibilidade (%)": "76", "Motivo da Rejeição": "Barueri Presencial"},
+                    "j4": {"Status": "Não Aplicado (Externo)", "Frente": "Sistemas", "Origem": "Indeed", "Compatibilidade (%)": "84"},
+                }
+            }
+            sheet_info = {
+                "properties": {"sheetId": 77, "title": gsheets_sync.TAB_METRICAS, "gridProperties": {"rowCount": 50, "columnCount": 16}},
+                "charts": [{"chartId": 1001}, {"chartId": 1002}],
+            }
+            reqs = gsheets_sync._build_metrics_dashboard_requests(77, sheet_info, data, perfil_tmp)
+
+            # Idempotência: deleta gráficos existentes e desmescla antes de atualizar células
+            del_ids = [r["deleteEmbeddedObject"]["objectId"] for r in reqs if "deleteEmbeddedObject" in r]
+            self.assertEqual(del_ids, [1001, 1002])
+            ops = [next(iter(r.keys())) for r in reqs]
+            self.assertLess(ops.index("deleteEmbeddedObject"), ops.index("unmergeCells"))
+            self.assertLess(ops.index("unmergeCells"), ops.index("updateSheetProperties"))
+
+            props_req = next(r["updateSheetProperties"]["properties"]["gridProperties"] for r in reqs if "updateSheetProperties" in r)
+            self.assertTrue(props_req["hideGridlines"])
+
+            upd_cells = [r["updateCells"] for r in reqs if "updateCells" in r and "rows" in r["updateCells"]][0]["rows"]
+            # KPI row 3 (0-indexed) tem numberValue real para Total (=4) e Compatibilidade Média (=0.8)
+            kpi_vals = [c.get("userEnteredValue", {}) for c in upd_cells[3]["values"] if "numberValue" in c.get("userEnteredValue", {})]
+            self.assertEqual(kpi_vals[0]["numberValue"], 4)
+            self.assertAlmostEqual(kpi_vals[4]["numberValue"], 0.8)
+
+            charts = [r["addChart"]["chart"] for r in reqs if "addChart" in r]
+            self.assertEqual(len(charts), 4)
+            self.assertEqual(charts[0]["spec"]["pieChart"]["pieHole"], 0.55)
+            self.assertEqual(charts[1]["spec"]["basicChart"]["chartType"], "COLUMN")
+            self.assertEqual(charts[1]["spec"]["basicChart"]["stackedType"], "STACKED")
+            self.assertEqual(charts[2]["spec"]["basicChart"]["chartType"], "BAR")
+            self.assertEqual(charts[2]["spec"]["basicChart"]["stackedType"], "STACKED")
+            self.assertEqual(charts[3]["spec"]["basicChart"]["chartType"], "BAR")
+            self.assertEqual(charts[3]["spec"]["basicChart"]["stackedType"], "NOT_STACKED")
+
+            # Segurança com tabela vazia (0 rejeições e 0 vagas -> nenhum addChart)
+            empty_reqs = gsheets_sync._build_metrics_dashboard_requests(
+                77,
+                {"properties": {"sheetId": 77, "gridProperties": {"rowCount": 40, "columnCount": 15}}, "charts": []},
+                {"vagas": {}},
+                perfil_tmp,
+            )
+            self.assertEqual([r for r in empty_reqs if "addChart" in r], [])
 
 
 class TestPdfHostingScalabilityAndPrivacy(unittest.TestCase):
