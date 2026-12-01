@@ -388,7 +388,15 @@ class TestSchemasAndDoctor(unittest.TestCase):
 
 class TestPiiGuard(unittest.TestCase):
     def test_repo_is_clean_and_guard_catches_dynamic_fixtures(self) -> None:
-        tracked = check_pii._tracked_files(REPO_ROOT)
+        if (REPO_ROOT / ".git").exists():
+            tracked = check_pii._tracked_files(REPO_ROOT)
+        else:
+            tracked = [
+                p
+                for base in ("scripts", "tests")
+                for p in (REPO_ROOT / base).rglob("*")
+                if p.is_file() and "__pycache__" not in p.parts
+            ]
         self.assertEqual(check_pii.scan_files(tracked, root=REPO_ROOT), [])
 
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -673,12 +673,16 @@ class TestCvsAndTailor(unittest.TestCase):
 
     def test_tailor_cvs_empty_skips_export_and_isolates_batch_failures(self) -> None:
         # 1) Sem targets -> não chama export_tables
-        with patch.object(tailor_cvs.common, "load_curriculo_base", return_value=self.cv_cfg), patch.object(
-            tailor_cvs.tracker, "load_historico", return_value={"vagas": {}}
-        ), patch.object(tailor_cvs.tracker, "export_tables") as mock_export, patch.object(
-            sys, "argv", ["tailor_cvs.py", "--missing"]
-        ):
-            tailor_cvs.main()
+        with tempfile.TemporaryDirectory() as tmpdir1:
+            tmp1 = Path(tmpdir1)
+            with patch.object(tailor_cvs.common, "load_curriculo_base", return_value=self.cv_cfg), patch.object(
+                tailor_cvs.common, "load_perfil", return_value={}
+            ), patch.object(tailor_cvs.common, "PERSONALIZADOS_DIR", tmp1), patch.object(
+                tailor_cvs.tracker, "_effective_db_path", return_value=tmp1 / "vagas.db"
+            ), patch.object(tailor_cvs.tracker, "load_historico", return_value={"vagas": {}}), patch.object(
+                tailor_cvs.tracker, "export_tables"
+            ) as mock_export, patch.object(sys, "argv", ["tailor_cvs.py", "--missing"]):
+                tailor_cvs.main()
         mock_export.assert_not_called()
 
         # 2) Falha em 1 vaga do lote -> salva sucesso da outra e sai com código 1
@@ -689,7 +693,7 @@ class TestCvsAndTailor(unittest.TestCase):
             }
         }
 
-        def fake_gen(jid: str, _v: dict, _cfg: dict, page=None, chrome_bin=None, **_kwargs):
+        def fake_gen(jid: str, _v: dict, _cfg: dict, page=None, chrome_bin=None, out_dir=None, **_kwargs):
             if jid == "fail_2":
                 raise AssertionError("excedeu 1 página")
             return jid, "/tmp/ok_1.pdf"
@@ -697,7 +701,9 @@ class TestCvsAndTailor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             with patch.object(tailor_cvs.common, "load_curriculo_base", return_value=self.cv_cfg), patch.object(
-                tailor_cvs.common, "PERSONALIZADOS_DIR", tmp
+                tailor_cvs.common, "load_perfil", return_value={}
+            ), patch.object(tailor_cvs.common, "PERSONALIZADOS_DIR", tmp), patch.object(
+                tailor_cvs.tracker, "_effective_db_path", return_value=tmp / "vagas.db"
             ), patch.object(tailor_cvs.tracker, "load_historico", return_value=hist), patch.object(
                 tailor_cvs, "generate_for_job", side_effect=fake_gen
             ), patch.object(tailor_cvs.tracker, "save_historico") as mock_save, patch.object(
