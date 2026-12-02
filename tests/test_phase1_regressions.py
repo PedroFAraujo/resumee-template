@@ -632,6 +632,25 @@ class TestCvsAndTailor(unittest.TestCase):
         self.assertIn("#164e78", html_out)
         self.assertNotIn("url(evil)", html_out)
 
+    def test_build_skills_preserves_required_pdf_terms_within_max_skills(self) -> None:
+        cfg = {
+            "resumo_template": {"max_skills": 4},
+            "verificacao_pdf": {"termos_obrigatorios": ["IntegracaoX"]},
+            "skills_padrao": ["Skill Base", "IntegracaoX (Plataforma)"],
+            "curriculos_mestres": [
+                {"frente": "Operações", "skills_extras_frente": ["Extra 1", "Extra 2"]}
+            ],
+            "tags_personalizacao": {
+                "t1": {"skill": "Skill Tag 1"},
+                "t2": {"skill": "Skill Tag 2"},
+                "t3": {"skill": "Skill Tag 3"},
+            },
+        }
+        result = tailor_cvs.build_skills({"Frente": "Operações"}, ["t1", "t2", "t3"], cfg)
+        parts = result.split(" • ")
+        self.assertEqual(len(parts), 4)
+        self.assertIn("IntegracaoX (Plataforma)", parts)
+
     def test_render_one_page_pdf_dom_height_tolerance(self) -> None:
         class FakePage:
             def __init__(self, heights_by_scale: dict[int, int]) -> None:

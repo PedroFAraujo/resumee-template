@@ -141,7 +141,26 @@ def build_skills(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
             items.append(d)
             existing_lower = " | ".join(items).lower()
 
-    return " • ".join(items[:max_skills])
+    selected = items[:max_skills]
+    selected_lower = " | ".join(selected).lower()
+    req_terms = [
+        str(t).strip().lower()
+        for t in ((cv_cfg.get("verificacao_pdf") or {}).get("termos_obrigatorios") or [])
+        if str(t).strip()
+    ]
+    missing_req: list[str] = []
+    for d in cv_cfg.get("skills_padrao", []):
+        d_lower = d.lower()
+        if any(term in d_lower and term not in selected_lower for term in req_terms):
+            if d not in selected and d not in missing_req:
+                missing_req.append(d)
+                selected_lower = f"{selected_lower} | {d_lower}"
+
+    if missing_req:
+        keep_n = max(0, max_skills - len(missing_req))
+        selected = selected[:keep_n] + missing_req
+
+    return " • ".join(selected)
 
 
 def build_experiences(vaga: dict, tags: list[str], cv_cfg: dict) -> list[dict]:
