@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -104,6 +105,52 @@ def _check_mcp_config(mcp_path: Path | None = None) -> tuple[bool, list[str]]:
     return True, warnings
 
 
+def _parse_gh_active_account(output: str) -> str:
+    """Extrai o usuário ativo da saída de `gh auth status`."""
+    current_user = ""
+    first_user = ""
+    for line in str(output or "").splitlines():
+        m = re.search(r"Logged in to [^\s]+ account ([^\s(]+)", line)
+        if m:
+            current_user = m.group(1).strip()
+            if not first_user:
+                first_user = current_user
+        elif current_user and re.search(r"Active account:\s*true", line, re.I):
+            return current_user
+    return first_user
+
+
+def _check_google_cli_auth(cli_name: str, account: str = "") -> str:
+    """Verifica autenticação das CLIs gsheets/gmail sem mutação."""
+    env = dict(os.environ)
+    if account:
+        env["AGY_ACCOUNT"] = account
+    try:
+        res = subprocess.run(
+            [cli_name, "auth", "status", "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    except OSError:
+        return "unauthenticated"
+    if res.returncode != 0:
+        return "unauthenticated"
+    out = (res.stdout or "").strip()
+    if out:
+        try:
+            payload = json.loads(out)
+            if isinstance(payload, dict) and "authenticated" in payload:
+                return "authenticated" if payload.get("authenticated") else "unauthenticated"
+        except json.JSONDecodeError:
+            pass
+    return "authenticated"
+
+
 def _check_cli_auth(perfil: dict, tools: dict) -> dict[str, str]:
     """Verifica autenticação das CLIs habilitadas sem realizar mutações."""
     auth_status: dict[str, str] = {}
@@ -117,9 +164,38 @@ def _check_cli_auth(perfil: dict, tools: dict) -> dict[str, str]:
                 check=False,
                 timeout=10,
             )
-            auth_status["gh"] = "authenticated" if res.returncode == 0 else "unauthenticated"
+            if res.returncode != 0:
+                auth_status["gh"] = "unauthenticated"
+            else:
+                expected_user = str(gh_cfg.get("usuario") or "").strip()
+                active_user = _parse_gh_active_account(f"{res.stdout}\n{res.stderr}")
+                if (
+                    expected_user
+                    and not common.is_placeholder(expected_user)
+                    and active_user
+                    and active_user.lower() != expected_user.lower()
+                ):
+                    auth_status["gh"] = f"wrong_account:{active_user}"
+                else:
+                    auth_status["gh"] = "authenticated"
         except subprocess.TimeoutExpired:
             auth_status["gh"] = "timeout"
+
+    gs_cfg = perfil.get("google_sheets", {}) if perfil else {}
+    if gs_cfg.get("habilitado", True) and tools.get("gsheets"):
+        notif_cfg = perfil.get("notificacao_email", {}) if perfil else {}
+        gs_acc = str(gs_cfg.get("conta_google") or notif_cfg.get("remetente") or "").strip()
+        if common.is_placeholder(gs_acc):
+            gs_acc = ""
+        auth_status["gsheets"] = _check_google_cli_auth("gsheets", gs_acc)
+
+    notif_cfg = perfil.get("notificacao_email", {}) if perfil else {}
+    if notif_cfg.get("habilitado", True) and tools.get("gmail"):
+        gm_acc = str(notif_cfg.get("remetente") or "").strip()
+        if common.is_placeholder(gm_acc):
+            gm_acc = ""
+        auth_status["gmail"] = _check_google_cli_auth("gmail", gm_acc)
+
     return auth_status
 
 
@@ -208,8 +284,20 @@ def cmd_validate(as_json: bool = False, mcp_config_path: Path | None = None) -> 
     warnings.extend(mcp_warnings)
 
     cli_auth = _check_cli_auth(perfil, tools)
-    if cli_auth.get("gh") in ("unauthenticated", "timeout"):
+    gh_auth = cli_auth.get("gh", "")
+    if gh_auth in ("unauthenticated", "timeout"):
         warnings.append("GitHub CLI (`gh`) não autenticado — rode `gh auth login --hostname github.com --web`.")
+    elif gh_auth.startswith("wrong_account:"):
+        active_gh = gh_auth.split(":", 1)[1]
+        expected_gh = str((perfil or {}).get("github", {}).get("usuario") or "").strip()
+        warnings.append(
+            f"GitHub CLI (`gh`) ativo na conta '{active_gh}', mas github.usuario='{expected_gh}' — rode `gh auth switch --user {expected_gh}`."
+        )
+
+    if cli_auth.get("gsheets") in ("unauthenticated", "timeout"):
+        warnings.append("Google Sheets CLI (`gsheets`) não autenticado — rode `gsheets auth login` ou reconecte o plugin.")
+    if cli_auth.get("gmail") in ("unauthenticated", "timeout"):
+        warnings.append("Gmail CLI (`gmail`) não autenticado — rode `gmail auth login` ou reconecte o plugin.")
 
     ext_keys = {
         "SERPAPI_API_KEY": bool(os.environ.get("SERPAPI_API_KEY", "").strip()),

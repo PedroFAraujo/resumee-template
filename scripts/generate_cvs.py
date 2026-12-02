@@ -495,8 +495,13 @@ def verify_pdf(pdf_path: Path, cfg: dict) -> bool:
     if len(reader.pages) != 1:
         return False
     text = reader.pages[0].extract_text() or ""
+    norm_pdf_text = re.sub(r"\s+", " ", text).strip().lower()
     required = cfg.get("verificacao_pdf", {}).get("termos_obrigatorios") or [cfg["candidato"]["nome_completo"]]
-    missing = [tok for tok in required if tok.lower() not in text.lower()]
+    missing = [
+        tok
+        for tok in required
+        if re.sub(r"\s+", " ", str(tok)).strip().lower() not in norm_pdf_text
+    ]
     if missing:
         raise AssertionError(f"{pdf_path.name} sem termos obrigatórios: {missing}")
     return True

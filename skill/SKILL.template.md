@@ -12,7 +12,7 @@ description: >-
 Execute a rotina otimizada de busca multi-fontes e candidatura seguindo [linkedin_playwright_steps.md](file://{{PROJECT_DIR}}/config/linkedin_playwright_steps.md):
 
 1. **Sincronizar Google Sheets, ler configuração/rejeições, preparar coletor LinkedIn e rodar coletor externo**:
-   - Execute `uv run --with openpyxl python3 {{PROJECT_DIR}}/scripts/gsheets_sync.py pull` para importar para `planilhas/historico_vagas.json` quaisquer vagas marcadas como concluídas ou rejeitadas na planilha (exportando os motivos para `{{PROJECT_DIR}}/config/rejeicoes_feedback.json`).
+   - Execute `uv run --with openpyxl python3 {{PROJECT_DIR}}/scripts/gsheets_sync.py pull --no-export` para importar para `planilhas/vagas.db` / `planilhas/historico_vagas.json` quaisquer vagas marcadas como concluídas ou rejeitadas na planilha (exportando os motivos para `{{PROJECT_DIR}}/config/rejeicoes_feedback.json`).
    - Leia `{{PROJECT_DIR}}/config/perfil_busca.json` (critérios, frentes, buscas booleanas, exclusões, `fontes_externas`, `respostas_padrao`, métricas reais e `linkedin_auth`), `{{PROJECT_DIR}}/config/curriculo_base.json` e `{{PROJECT_DIR}}/config/rejeicoes_feedback.json`.
    - Execute `python3 {{PROJECT_DIR}}/scripts/prepare_collector.py` para gerar `{{PROJECT_DIR}}/.playwright-mcp/run_collector.js` e `{{PROJECT_DIR}}/.playwright-mcp/run_easy_apply_finish.js` com janela dinâmica automática, `seenIds`, `seenFingerprints` e regras configuradas.
    - Execute em paralelo/sequência a coleta externa multi-fontes com verificação de links ativos:
@@ -33,8 +33,8 @@ Execute a rotina otimizada de busca multi-fontes e candidatura seguindo [linkedi
 
 4. **Gerar PDFs personalizados ANTES de aplicar**:
    - Para as vagas novas aprovadas, grave um JSON temporário (inicialmente `Pendente - Ação Manual` para Easy Apply e `Não Aplicado (Externo)` para Externas) e execute:
-     `uv run --with openpyxl python3 {{PROJECT_DIR}}/scripts/tracker.py upsert --json <arquivo_tmp.json>`
-     `uv run --with playwright --with pypdf --with openpyxl python3 {{PROJECT_DIR}}/scripts/tailor_cvs.py --missing`
+     `uv run --with openpyxl python3 {{PROJECT_DIR}}/scripts/tracker.py upsert --json <arquivo_tmp.json> --no-export --score`
+     `uv run --with playwright --with pypdf --with openpyxl python3 {{PROJECT_DIR}}/scripts/tailor_cvs.py --missing --workers 3 --no-export`
 
 5. **Enviar candidaturas Easy Apply com PDF personalizado (fluxo rápido em 3 passos)**:
    - Para cada vaga Easy Apply aprovada, execute: `browser_navigate` → `browser_run_code_unsafe(filename="scripts/easy_apply_open.js")` → `browser_file_upload` (SEMPRE `.pdf` personalizado) → `browser_run_code_unsafe(filename=".playwright-mcp/run_easy_apply_finish.js")`.

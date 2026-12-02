@@ -79,7 +79,10 @@ async (page) => {
   async function collectVisibleErrors() {
     const errLoc = dialog.locator('.artdeco-inline-feedback--error, [role="alert"], [aria-invalid="true"]');
     const raw = await errLoc.allInnerTexts().catch(() => []);
-    return raw.map(e => (e || '').trim()).filter(Boolean);
+    const IGNORABLE_INFO_RE = /upload do curr[ií]culo conclu[ií]do|curr[ií]culo enviado|curr[ií]culo carregado|resume uploaded|upload complete|application submitted|candidatura enviada/i;
+    return raw
+      .map(e => (e || '').trim())
+      .filter(e => Boolean(e) && !IGNORABLE_INFO_RE.test(e));
   }
 
   async function fillSafeDefaults() {

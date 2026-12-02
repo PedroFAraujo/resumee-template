@@ -52,8 +52,13 @@ def collect_jobspy_site(site: str, perfil: dict, hours: int, stats: dict) -> lis
     outside_geo_spec = common.rules.build_outside_geo_spec(perfil)
     raw_items: list[dict[str, Any]] = []
     errors: list[str] = []
+    consecutive_timeouts = 0
+    max_consecutive_timeouts = max(1, int(cfg.get("max_consecutive_timeouts") or 2))
+    circuit_open = False
 
     for idx, qitem in enumerate(queries):
+        if circuit_open:
+            break
         termo = str(qitem.get("termo") or "").strip()
         frente = str(qitem.get("frente") or "")
         if not termo:
@@ -67,6 +72,7 @@ def collect_jobspy_site(site: str, perfil: dict, hours: int, stats: dict) -> lis
         for loc in locs:
             if idx > 0 or loc != locs[0]:
                 time.sleep(1.5)
+            t_req = time.monotonic()
             try:
                 df = scrape_jobs(
                     site_name=[site],
@@ -76,6 +82,17 @@ def collect_jobspy_site(site: str, perfil: dict, hours: int, stats: dict) -> lis
                     hours_old=hours,
                     country_indeed=country,
                 )
+                elapsed = time.monotonic() - t_req
+                if (df is None or len(df) == 0) and elapsed >= 14.0:
+                    consecutive_timeouts += 1
+                    if consecutive_timeouts >= max_consecutive_timeouts:
+                        errors.append(
+                            f"circuit_breaker: {site} interrompido após {consecutive_timeouts} timeouts consecutivos"
+                        )
+                        circuit_open = True
+                        break
+                    continue
+                consecutive_timeouts = 0
                 if df is None or len(df) == 0:
                     continue
                 for rec in df.to_dict(orient="records"):
@@ -118,7 +135,17 @@ def collect_jobspy_site(site: str, perfil: dict, hours: int, stats: dict) -> lis
                     )
                     raw_items.append(cand)
             except Exception as exc:
-                errors.append(f"{termo} ({loc}): {common.project_common.redact_secrets(str(exc))}")
+                err_txt = common.project_common.redact_secrets(str(exc))
+                errors.append(f"{termo} ({loc}): {err_txt}")
+                low_err = str(exc).lower()
+                if isinstance(exc, TimeoutError) or "timeout" in low_err or "timed out" in low_err:
+                    consecutive_timeouts += 1
+                    if consecutive_timeouts >= max_consecutive_timeouts:
+                        errors.append(
+                            f"circuit_breaker: {site} interrompido após {consecutive_timeouts} timeouts consecutivos"
+                        )
+                        circuit_open = True
+                        break
 
     stats["connectors"][site] = {
         "status": resolve_connector_status(len(raw_items), errors),

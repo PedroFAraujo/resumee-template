@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import inspect
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import storage
 
@@ -58,7 +60,7 @@ def check_job_liveness(url: str, timeout: int = 12, *, max_bytes: int = MAX_LIVE
             return "closed", f"gupy_status_{st}"
         return "active", "gupy_ok"
 
-    if "pandape.infojobs.com.br" in low:
+    if "pandape.infojobs.com.br" in low or ".pandape.com.br" in low:
         if "<h1" not in body.lower() or CLOSED_JOB_RE.search(common.norm_text(common.clean_html(body, max_len=6000))):
             return "closed", "pandape_closed"
         return "active", "pandape_ok"
@@ -80,12 +82,33 @@ def check_job_liveness(url: str, timeout: int = 12, *, max_bytes: int = MAX_LIVE
     return "active", "http_200"
 
 
+def _unverified_age_days(job: dict[str, Any], today: dt.date | None = None) -> int | None:
+    url = str(job.get("link_vaga") or "").strip()
+    if url:
+        try:
+            qs = parse_qs(urlsplit(url).query)
+            for key in ("jobAge", "jobage"):
+                vals = qs.get(key)
+                if vals and vals[0].strip().isdigit():
+                    return int(vals[0].strip())
+        except ValueError:
+            pass
+    raw_pub = str(job.get("data_publicacao") or "").strip()[:10]
+    if raw_pub:
+        parsed = common.tracker.parse_date_any(raw_pub)
+        if parsed is not None:
+            ref = today or dt.date.today()
+            return max(0, (ref - parsed).days)
+    return None
+
+
 def verify_jobs_liveness(
     jobs: list[dict[str, Any]],
     stats: dict,
     *,
     db_path: Path | None = None,
     ttl_hours: int = 12,
+    max_unverified_age_days: int = 7,
 ) -> list[dict[str, Any]]:
     """Verifica links das vagas aprovadas com cache TTL em SQLite, removendo apenas vagas encerradas."""
     surviving: list[dict[str, Any]] = []
@@ -133,6 +156,18 @@ def verify_jobs_liveness(
         if status == "closed":
             stats["skipped_closed_link"] = stats.get("skipped_closed_link", 0) + 1
             continue
+        if status == "unverified":
+            age_days = _unverified_age_days(job)
+            if age_days is not None and age_days > max(1, int(max_unverified_age_days)):
+                stats["skipped_unverified_stale"] = stats.get("skipped_unverified_stale", 0) + 1
+                continue
+            alerts = list(job.get("alerta_triagem") or [])
+            msg = "Link não verificável — confirmar se vaga segue aberta"
+            if msg not in alerts:
+                alerts.append(msg)
+            job["alerta_triagem"] = alerts
+            if isinstance(job.get("score_heuristico"), (int, float)):
+                job["score_heuristico"] = max(0, int(job["score_heuristico"]) - 10)
         job["link_status"] = status
         surviving.append(job)
 

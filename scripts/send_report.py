@@ -29,6 +29,86 @@ def _score_num(v: dict) -> float:
         return 0.0
 
 
+def build_proactive_alerts(
+    all_jobs: list[dict],
+    recent_runs: list[dict] | None = None,
+    *,
+    today: dt.date | None = None,
+    stale_days: int = 5,
+    zero_streak_min: int = 3,
+) -> list[str]:
+    """Gera alertas proativos para fila pendente envelhecida, conectores zerados em série e erros recentes."""
+    alerts: list[str] = []
+    ref_day = today or dt.date.today()
+
+    stale_jobs: list[tuple[int, dict]] = []
+    for job in all_jobs:
+        st = str(job.get("Status") or "")
+        if st in ("Aplicado", "Rejeitado"):
+            continue
+        d = tracker.parse_date_any(str(job.get("Data") or ""))
+        if d is None:
+            continue
+        age = (ref_day - d).days
+        if age > stale_days:
+            stale_jobs.append((age, job))
+
+    if stale_jobs:
+        max_age = max(age for age, _ in stale_jobs)
+        alerts.append(
+            f"**Fila pendente envelhecida:** {len(stale_jobs)} vaga(s) aguardando há mais de {stale_days} dias (máx: {max_age}d)."
+        )
+
+    runs_list = list(recent_runs or [])
+    if runs_list:
+        latest = runs_list[0]
+        latest_conns = ((latest.get("metrics") or {}).get("connectors") or {})
+        if isinstance(latest_conns, dict):
+            err_items: list[str] = []
+            for src, cinfo in latest_conns.items():
+                if not isinstance(cinfo, dict):
+                    continue
+                errs = [str(e).strip() for e in (cinfo.get("errors") or []) if str(e).strip()]
+                st_c = str(cinfo.get("status") or "")
+                if errs:
+                    err_items.append(f"`{src}` ({st_c}): {errs[0][:120]}")
+                elif st_c == "error":
+                    err_items.append(f"`{src}` (`error`)")
+            if err_items:
+                alerts.append(f"**Erros na última coleta:** {'; '.join(err_items[:4])}")
+
+        if len(runs_list) >= zero_streak_min:
+            window_runs = runs_list[:zero_streak_min]
+            all_srcs: set[str] = set()
+            for r in window_runs:
+                conns = ((r.get("metrics") or {}).get("connectors") or {})
+                if isinstance(conns, dict):
+                    all_srcs.update(str(k) for k in conns.keys())
+            zero_streak_srcs: list[str] = []
+            for src in sorted(all_srcs):
+                streak_ok = True
+                for r in window_runs:
+                    cinfo = (((r.get("metrics") or {}).get("connectors") or {}).get(src))
+                    if not isinstance(cinfo, dict):
+                        streak_ok = False
+                        break
+                    st_c = str(cinfo.get("status") or "")
+                    if st_c in ("disabled", "skipped_missing_key", "skipped_missing_dependency"):
+                        streak_ok = False
+                        break
+                    if int(cinfo.get("raw") or 0) != 0:
+                        streak_ok = False
+                        break
+                if streak_ok:
+                    zero_streak_srcs.append(src)
+            if zero_streak_srcs:
+                alerts.append(
+                    f"**Conectores zerados ({zero_streak_min}+ execuções seguidas):** {', '.join(f'`{s}`' for s in zero_streak_srcs)}."
+                )
+
+    return alerts
+
+
 def build_markdown(
     vagas_dia: list[dict],
     date_br: str,
@@ -39,6 +119,7 @@ def build_markdown(
     top_externas_limit: int = 5,
     latest_run: dict | None = None,
     total_pending_queue: int | None = None,
+    proactive_alerts: list[str] | None = None,
 ) -> str:
     aplicadas = [v for v in vagas_dia if v.get("Status") == "Aplicado"]
     rejeitadas = [v for v in vagas_dia if v.get("Status") == "Rejeitado"]
@@ -68,6 +149,13 @@ def build_markdown(
         "",
         "---",
         "",
+    ])
+    if proactive_alerts:
+        lines.append("### Alertas Proativos")
+        for alert_txt in proactive_alerts:
+            lines.append(f"- {alert_txt}")
+        lines.append("")
+    lines.extend([
         f"### Resumo ({date_br})",
         f"- **Aplicadas:** {len(aplicadas)}",
         f"- **Rejeitadas:** {len(rejeitadas)}",
@@ -162,12 +250,13 @@ def main() -> None:
     hist_data = tracker.load_historico(legacy_json_path=hist_override)
     historico = hist_data.get("vagas", {})
     db_path = hist_override.with_name("vagas.db") if hist_override is not None else tracker._effective_db_path(perfil)
-    latest_runs = storage.get_latest_runs(db_path, stage="collect_external", limit=1) if db_path.exists() else []
-    latest_run = latest_runs[0] if latest_runs else None
+    recent_runs = storage.get_latest_runs(db_path, stage="collect_external", limit=5) if db_path.exists() else []
+    latest_run = recent_runs[0] if recent_runs else None
     total_pending = sum(1 for v in historico.values() if v.get("Status") not in ("Aplicado", "Rejeitado"))
 
     dt_obj = dt.date.fromisoformat(args.date)
     vagas_dia = [v for v in historico.values() if tracker.parse_date_any(str(v.get("Data") or "")) == dt_obj]
+    proactive_alerts = build_proactive_alerts(list(historico.values()), recent_runs, today=dt_obj)
 
     date_br = dt_obj.strftime("%d/%m/%Y")
     subject_tpl = str(notif.get("assunto_padrao") or "Planilha Vagas #{date}")
@@ -183,6 +272,7 @@ def main() -> None:
         github_enabled=github_enabled,
         latest_run=latest_run,
         total_pending_queue=total_pending,
+        proactive_alerts=proactive_alerts,
     )
 
     if notif.get("habilitado") is False or args.dry_run:

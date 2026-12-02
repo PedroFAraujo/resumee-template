@@ -115,7 +115,7 @@ def main() -> None:
             fb_payload = json.loads(common.FEEDBACK_PATH.read_text(encoding="utf-8"))
         except Exception:
             fb_payload = {}
-    fb_rules = scoring.extract_feedback_rules(fb_payload)
+    fb_rules = scoring.extract_feedback_rules(fb_payload, perfil=perfil)
     rejected_feedback = {
         "companies": sorted(fb_rules.rejected_companies),
         "penaltyTerms": sorted(fb_rules.penalty_keywords.keys()),

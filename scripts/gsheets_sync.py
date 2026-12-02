@@ -885,6 +885,9 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
     reverted_count = 0
     updated_ids: list[str] = []
 
+    tab_priority = {TAB_PENDENTES: 1, TAB_HISTORICO: 2, TAB_REJEITADAS: 3}
+    resolved_by_jid: dict[str, dict[str, Any]] = {}
+
     for tab_name in (TAB_PENDENTES, TAB_HISTORICO, TAB_REJEITADAS):
         rows = sheets_data.get(tab_name) or []
         if len(rows) < 2:
@@ -923,55 +926,94 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
             obs_val = str(r[idx_obs]).strip() if (0 <= idx_obs < len(r)) else ""
             motivo_val = str(r[idx_motivo]).strip() if (0 <= idx_motivo < len(r)) else ""
 
-            if obs_val and obs_val != (vagas[jid].get("Observações") or "").strip():
-                vagas[jid]["Observações"] = obs_val
-                updated_obs += 1
-                if jid not in updated_ids:
-                    updated_ids.append(jid)
-
             is_rejected = (tab_name == TAB_REJEITADAS) or (rej_val == "TRUE") or (status_val.lower() == "rejeitado")
             is_done = (not is_rejected) and ((tab_name == TAB_HISTORICO) or (done_val == "TRUE") or (status_val.lower() == "aplicado"))
+            prio = tab_priority.get(tab_name, 0) + (10 if (is_rejected or is_done) else 0)
 
-            if is_rejected:
-                changed = False
-                if vagas[jid].get("Status") != "Rejeitado":
-                    vagas[jid]["Status"] = "Rejeitado"
-                    vagas[jid]["Concluído"] = False
-                    vagas[jid]["Rejeitado"] = True
-                    obs = (vagas[jid].get("Observações") or "").strip()
-                    nota = "Marcada como rejeitada pelo candidato no Google Sheets."
-                    if nota not in obs:
-                        vagas[jid]["Observações"] = f"{obs} {nota}".strip()
-                    updated_rejected += 1
-                    changed = True
-                if motivo_val and motivo_val != (vagas[jid].get("Motivo da Rejeição") or "").strip():
-                    vagas[jid]["Motivo da Rejeição"] = motivo_val
-                    updated_reasons += 1
-                    changed = True
-                if changed and jid not in updated_ids:
-                    updated_ids.append(jid)
-            elif is_done:
-                if vagas[jid].get("Status") != "Aplicado":
-                    vagas[jid]["Status"] = "Aplicado"
-                    vagas[jid]["Concluído"] = True
-                    vagas[jid]["Rejeitado"] = False
-                    obs = (vagas[jid].get("Observações") or "").strip()
-                    nota = "Marcada como concluída pelo candidato no Google Sheets."
-                    if nota not in obs:
-                        vagas[jid]["Observações"] = f"{obs} {nota}".strip()
-                    updated_applied += 1
-                    if jid not in updated_ids:
-                        updated_ids.append(jid)
-            elif tab_name == TAB_PENDENTES and vagas[jid].get("Status") in ("Aplicado", "Rejeitado"):
-                prev_status = vagas[jid].get("Status")
-                vagas[jid]["Status"] = _revert_pending_status(vagas[jid], status_val)
+            prev_entry = resolved_by_jid.get(jid)
+            if prev_entry is None:
+                resolved_by_jid[jid] = {
+                    "prio": prio,
+                    "tab_name": tab_name,
+                    "is_rejected": is_rejected,
+                    "is_done": is_done,
+                    "status_val": status_val,
+                    "obs_val": obs_val,
+                    "motivo_val": motivo_val,
+                }
+            else:
+                if prio >= prev_entry["prio"]:
+                    merged_obs = obs_val or prev_entry["obs_val"]
+                    merged_motivo = motivo_val or prev_entry["motivo_val"]
+                    resolved_by_jid[jid] = {
+                        "prio": prio,
+                        "tab_name": tab_name,
+                        "is_rejected": is_rejected,
+                        "is_done": is_done,
+                        "status_val": status_val,
+                        "obs_val": merged_obs,
+                        "motivo_val": merged_motivo,
+                    }
+                else:
+                    if not prev_entry["obs_val"] and obs_val:
+                        prev_entry["obs_val"] = obs_val
+                    if not prev_entry["motivo_val"] and motivo_val:
+                        prev_entry["motivo_val"] = motivo_val
+
+    for jid, entry in resolved_by_jid.items():
+        tab_name = entry["tab_name"]
+        is_rejected = entry["is_rejected"]
+        is_done = entry["is_done"]
+        status_val = entry["status_val"]
+        obs_val = entry["obs_val"]
+        motivo_val = entry["motivo_val"]
+
+        if obs_val and obs_val != (vagas[jid].get("Observações") or "").strip():
+            vagas[jid]["Observações"] = obs_val
+            updated_obs += 1
+            if jid not in updated_ids:
+                updated_ids.append(jid)
+
+        if is_rejected:
+            changed = False
+            if vagas[jid].get("Status") != "Rejeitado":
+                vagas[jid]["Status"] = "Rejeitado"
                 vagas[jid]["Concluído"] = False
+                vagas[jid]["Rejeitado"] = True
+                obs = (vagas[jid].get("Observações") or "").strip()
+                nota = "Marcada como rejeitada pelo candidato no Google Sheets."
+                if nota not in obs:
+                    vagas[jid]["Observações"] = f"{obs} {nota}".strip()
+                updated_rejected += 1
+                changed = True
+            if motivo_val and motivo_val != (vagas[jid].get("Motivo da Rejeição") or "").strip():
+                vagas[jid]["Motivo da Rejeição"] = motivo_val
+                updated_reasons += 1
+                changed = True
+            if changed and jid not in updated_ids:
+                updated_ids.append(jid)
+        elif is_done:
+            if vagas[jid].get("Status") != "Aplicado":
+                vagas[jid]["Status"] = "Aplicado"
+                vagas[jid]["Concluído"] = True
                 vagas[jid]["Rejeitado"] = False
-                if prev_status == "Rejeitado":
-                    vagas[jid]["Motivo da Rejeição"] = ""
-                reverted_count += 1
+                obs = (vagas[jid].get("Observações") or "").strip()
+                nota = "Marcada como concluída pelo candidato no Google Sheets."
+                if nota not in obs:
+                    vagas[jid]["Observações"] = f"{obs} {nota}".strip()
+                updated_applied += 1
                 if jid not in updated_ids:
                     updated_ids.append(jid)
+        elif tab_name == TAB_PENDENTES and vagas[jid].get("Status") in ("Aplicado", "Rejeitado"):
+            prev_status = vagas[jid].get("Status")
+            vagas[jid]["Status"] = _revert_pending_status(vagas[jid], status_val)
+            vagas[jid]["Concluído"] = False
+            vagas[jid]["Rejeitado"] = False
+            if prev_status == "Rejeitado":
+                vagas[jid]["Motivo da Rejeição"] = ""
+            reverted_count += 1
+            if jid not in updated_ids:
+                updated_ids.append(jid)
 
     if updated_applied + updated_rejected + updated_reasons + updated_obs + reverted_count > 0:
         tracker.save_historico(data)
@@ -1209,11 +1251,20 @@ def push_all(
 
     existing_tabs: dict[str, list[Any]] = {}
     if not full_rebuild:
-        try:
-            raw_existing = _run_gsheets(["readonly", "read-all", spreadsheet_id, "--json"], account)
-            existing_tabs = _parse_read_all(raw_existing) if raw_existing else {}
-        except Exception:
-            existing_tabs = {}
+        last_read_err: Exception | None = None
+        for _attempt in range(2):
+            try:
+                raw_existing = _run_gsheets(["readonly", "read-all", spreadsheet_id, "--json"], account)
+                existing_tabs = _parse_read_all(raw_existing) if raw_existing else {}
+                last_read_err = None
+                break
+            except Exception as exc:
+                last_read_err = exc
+        if last_read_err is not None:
+            raise RuntimeError(
+                f"Falha ao ler estado atual da planilha ({spreadsheet_id}) para sync incremental; "
+                f"abortei para evitar reconstrução destrutiva (use --full-rebuild se intencional): {last_read_err}"
+            ) from last_read_err
 
     requests: list[dict] = []
     incremental_summary: dict[str, Any] = {}
@@ -1293,7 +1344,7 @@ def push_all(
                 }
             })
 
-    rebuilt_pendentes = False
+    rebuilt_tabs: set[str] = set()
     for title, row_list in (
         (TAB_PENDENTES, pendentes),
         (TAB_HISTORICO, historico),
@@ -1306,8 +1357,7 @@ def push_all(
             requests.extend(inc_reqs)
             incremental_summary[title] = {"mode": "incremental", **inc_stats}
         else:
-            if title == TAB_PENDENTES:
-                rebuilt_pendentes = True
+            rebuilt_tabs.add(title)
             add_full_rebuild_tab_requests(title, _build_sheet_rows(row_list, perfil), is_job_tab=True)
             incremental_summary[title] = {"mode": "rebuild", "rows": len(row_list)}
 
@@ -1320,17 +1370,24 @@ def push_all(
         sid_met = int(by_title[TAB_METRICAS].get("sheetId", 0))
         requests.extend(_build_metrics_dashboard_requests(sid_met, metrics_info, data, perfil))
 
-    if rebuilt_pendentes:
-        pend_info: dict[str, Any] = next(
-            (s for s in info_full.get("sheets", []) if s["properties"]["title"] == TAB_PENDENTES),
-            {},
-        )
-        old_cf_count = len(pend_info.get("conditionalFormats", []))
-        if old_cf_count:
-            idx_add = next(i for i, req in enumerate(requests) if "addConditionalFormatRule" in req)
-            sid_pend = by_title[TAB_PENDENTES].get("sheetId", 0)
-            del_reqs = [{"deleteConditionalFormatRule": {"sheetId": sid_pend, "index": 0}} for _ in range(old_cf_count)]
-            requests[idx_add:idx_add] = del_reqs
+    if rebuilt_tabs:
+        cf_del_reqs: list[dict] = []
+        for tab_name in rebuilt_tabs:
+            tab_info: dict[str, Any] = next(
+                (s for s in info_full.get("sheets", []) if s.get("properties", {}).get("title") == tab_name),
+                {},
+            )
+            old_cf_count = len(tab_info.get("conditionalFormats", []))
+            if old_cf_count:
+                sid_tab = by_title[tab_name].get("sheetId", 0)
+                cf_del_reqs.extend(
+                    {"deleteConditionalFormatRule": {"sheetId": sid_tab, "index": 0}}
+                    for _ in range(old_cf_count)
+                )
+        if cf_del_reqs:
+            add_indices = [i for i, req in enumerate(requests) if "addConditionalFormatRule" in req]
+            insert_pos = add_indices[0] if add_indices else len(requests)
+            requests[insert_pos:insert_pos] = cf_del_reqs
 
     if requests:
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:

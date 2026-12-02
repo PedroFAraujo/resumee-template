@@ -8,7 +8,6 @@ from typing import Any
 from .base import LocationEval
 from .common import (
     SOURCE_PRIORITY,
-    _extract_rejected_companies,
     _frente_cv_map,
     norm_text,
     project_common,
@@ -483,7 +482,7 @@ def filter_and_dedupe(
 ) -> list[dict[str, Any]]:
     cv_map = _frente_cv_map(perfil)
     effective_cv = cv_cfg if cv_cfg is not None else _safe_load_cv_cfg()
-    fb_rules = scoring.extract_feedback_rules(feedback or {})
+    fb_rules = scoring.extract_feedback_rules(feedback or {}, perfil=perfil)
     filtros = perfil.get("filtros_linkedin", {})
     excluir_temp = bool(filtros.get("excluir_temporario", True))
     excluir_pcd = bool(filtros.get("excluir_exclusiva_pcd", False))
@@ -492,7 +491,7 @@ def filter_and_dedupe(
     exclude_pj = ("pj" in excluded_contracts) or ("pessoa juridica" in excluded_contracts)
     exclude_weekends = bool(filtros.get("excluir_finais_de_semana", True))
     avoided_neighborhoods = _get_avoided_neighborhoods(perfil)
-    rejected_companies = fb_rules.rejected_companies or _extract_rejected_companies(feedback or {})
+    rejected_companies = fb_rules.rejected_companies
 
     ordered = sorted(raw_jobs, key=lambda j: SOURCE_PRIORITY.get(j.get("fonte", ""), 99))
     allowed_cities = _get_allowed_cities(perfil)

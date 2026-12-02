@@ -303,6 +303,10 @@
       ]
     }
   },
+  "feedback_loop": {
+    "ignorar_motivos": [],
+    "agregadores_ignorar_empresa": []
+  },
   "arquivos": {
     "planilha_xlsx": "planilhas/vagas_linkedin.xlsx",
     "planilha_csv": "planilhas/vagas_linkedin.csv",

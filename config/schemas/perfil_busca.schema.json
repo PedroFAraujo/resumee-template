@@ -157,6 +157,14 @@
         "liveness_cache_ttl_horas": { "type": "integer", "minimum": 0, "maximum": 720 }
       }
     },
+    "feedback_loop": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "ignorar_motivos": { "type": "array", "items": { "type": "string" } },
+        "agregadores_ignorar_empresa": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "arquivos": {
       "type": "object",
       "additionalProperties": true,

@@ -77,9 +77,41 @@ class ScoreBreakdown:
         }
 
 
-def extract_feedback_rules(feedback: dict[str, Any] | None) -> FeedbackRules:
+def _frente_protected_tokens(perfil: dict[str, Any] | None) -> set[str]:
+    tokens: set[str] = set()
+    if not perfil:
+        return tokens
+    for f in perfil.get("frentes") or []:
+        if not isinstance(f, dict):
+            continue
+        for raw in [f.get("nome") or "", *(f.get("palavras_chave") or [])]:
+            normed = rules.norm_text(str(raw))
+            for tok in re.findall(r"[a-z0-9]{4,}", normed):
+                tokens.add(tok)
+    return tokens
+
+
+def extract_feedback_rules(
+    feedback: dict[str, Any] | None,
+    *,
+    perfil: dict[str, Any] | None = None,
+) -> FeedbackRules:
     """Extrai empresas rejeitadas, temas e palavras recorrentes de rejeicoes_feedback.json."""
     rejeicoes = (feedback or {}).get("rejeicoes") or []
+    fb_cfg = (perfil or {}).get("feedback_loop") or {}
+    ignored_reasons = [
+        rules.norm_text(str(m))
+        for m in (fb_cfg.get("ignorar_motivos") or [])
+        if rules.norm_text(str(m))
+    ]
+    extra_generic = {
+        rules.normalize_company_name(str(c))
+        for c in (fb_cfg.get("agregadores_ignorar_empresa") or [])
+        if rules.normalize_company_name(str(c))
+    }
+    ignored_companies = rules.GENERIC_COMPANIES | extra_generic
+    protected_tokens = _frente_protected_tokens(perfil)
+
     companies: set[str] = set()
     theme_counts: Counter[str] = Counter()
     kw_counts: Counter[str] = Counter()
@@ -87,11 +119,17 @@ def extract_feedback_rules(feedback: dict[str, Any] | None) -> FeedbackRules:
     for rej in rejeicoes:
         if not isinstance(rej, dict):
             continue
+        motivo = rules.norm_text(str(rej.get("motivo_rejeicao") or ""))
+        if motivo and any(
+            motivo == ign or (len(ign) >= 4 and ign in motivo)
+            for ign in ignored_reasons
+        ):
+            continue
+
         emp = rules.normalize_company_name(str(rej.get("empresa") or ""))
-        if emp and emp not in rules.GENERIC_COMPANIES:
+        if emp and emp not in ignored_companies:
             companies.add(emp)
 
-        motivo = rules.norm_text(str(rej.get("motivo_rejeicao") or ""))
         cargo = rules.norm_text(str(rej.get("cargo") or ""))
         combined = f"{motivo} {cargo}".strip()
         if not combined:
@@ -103,7 +141,7 @@ def extract_feedback_rules(feedback: dict[str, Any] | None) -> FeedbackRules:
 
         seen_in_row: set[str] = set()
         for tok in re.findall(r"[a-z0-9]{4,}", motivo):
-            if tok not in _STOPWORDS and tok not in seen_in_row:
+            if tok not in _STOPWORDS and tok not in protected_tokens and tok not in seen_in_row:
                 seen_in_row.add(tok)
                 kw_counts[tok] += 1
 

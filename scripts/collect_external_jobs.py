@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import sys
 import time
@@ -258,6 +259,7 @@ def main() -> None:
         "skipped_contract": 0,
         "skipped_weekend": 0,
         "skipped_closed_link": 0,
+        "skipped_unverified_stale": 0,
         "deduped_cross_source": 0,
     }
 
@@ -303,7 +305,14 @@ def main() -> None:
     filtered_jobs = filter_and_dedupe(raw_jobs, perfil, seen_ids, seen_fps, stats, feedback=feedback)
     if args.verify_links:
         ttl_hours = int(perfil.get("fontes_externas", {}).get("liveness_cache_ttl_horas") or 12)
-        filtered_jobs = verify_jobs_liveness(filtered_jobs, stats, db_path=db_path, ttl_hours=ttl_hours)
+        max_unverified_days = max(7, math.ceil(hours / 24))
+        filtered_jobs = verify_jobs_liveness(
+            filtered_jobs,
+            stats,
+            db_path=db_path,
+            ttl_hours=ttl_hours,
+            max_unverified_age_days=max_unverified_days,
+        )
     stats["total_after_filters"] = len(filtered_jobs)
 
     statuses = [str(c.get("status") or "") for c in stats["connectors"].values()]

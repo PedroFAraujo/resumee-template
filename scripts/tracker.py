@@ -560,7 +560,7 @@ def _load_optional_cv_and_feedback(perfil: dict | None = None) -> tuple[dict | N
             fb_data = json.loads(fb_path.read_text(encoding="utf-8"))
         except Exception:
             fb_data = {}
-    return cv_cfg, scoring.extract_feedback_rules(fb_data)
+    return cv_cfg, scoring.extract_feedback_rules(fb_data, perfil=perfil)
 
 
 def cmd_upsert(json_input: str, no_export: bool = False, auto_score: bool = False) -> None:

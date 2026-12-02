@@ -4,7 +4,11 @@ async (page) => {
   const seenFpSet = new Set(INPUT.seenFingerprints || []);
   const norm = (s) => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
   const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const GENERIC_COMPANIES = new Set(['confidencial', 'empresa confidencial', 'nao informado', 'sigilosa', 'empresa sigilosa', 'anonima', 'anonimo']);
+  const GENERIC_COMPANIES = new Set([
+    'confidencial', 'empresa confidencial', 'nao informado', 'sigilosa', 'empresa sigilosa', 'anonima', 'anonimo',
+    'jobbol', 'catho', 'infojobs', 'vagas com', 'vagas.com', 'robert half', 'hays', 'randstad', 'adecco',
+    'gi group', 'manpower', 'manpowergroup', 'luandre', 'metarh', 'page personnel', 'michael page', 'kforce', 'consultoria de rh',
+  ]);
   const jobFingerprint = (company, title) => {
     const PROTECTED_COUNTRY_STEMS = new Set(['banco', 'grupo', 'rede', 'casa', 'loja', 'lojas', 'correios', 'brasil']);
     const empRaw = norm(company).replace(/\bs\s*\/\s*a\b|\bs\.?\s*a\.?\b/g, ' ');
@@ -308,8 +312,12 @@ async (page) => {
           if (!rawDesc) {
             const sobreIdx = mainText.search(/Sobre a vaga|About the job/i);
             rawDesc = sobreIdx >= 0 ? mainText.slice(sobreIdx) : mainText;
+            const tailMatch = rawDesc.match(/\n?\s*(?:Ative um alerta para vagas semelhantes|Sobre a empresa|Mais vagas|Vagas semelhantes|Set alert for similar jobs|About the company|More jobs)\b/i);
+            if (tailMatch && tailMatch.index !== undefined && tailMatch.index > 80) {
+              rawDesc = rawDesc.slice(0, tailMatch.index);
+            }
           }
-          const desc = rawDesc.replace(/\s+/g, ' ').trim().slice(0, 2200);
+          const desc = rawDesc.replace(/\s+/g, ' ').trim().slice(0, 4500);
           return { h1, company, companyUrl, isEasyApply: Boolean(easyBtn), alreadyApplied, closed, desc, topText: mainText.slice(0, 600) };
         });
 

@@ -6,8 +6,9 @@ import datetime as dt
 import json
 import math
 import os
+import re
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import common
 from .base import resolve_connector_status
@@ -18,6 +19,38 @@ from .filters import (
     _get_restricted_regions,
     _has_remote_signal,
 )
+
+
+def _normalize_serpapi_location(raw: str) -> str:
+    cleaned = re.sub(r"\s*[–—]\s*", ", ", str(raw or "").strip())
+    return re.sub(r"\s*,\s*", ", ", cleaned).strip(" ,")
+
+
+def _resolve_serpapi_location(cfg: dict, perfil: dict) -> str:
+    explicit = _normalize_serpapi_location(str(cfg.get("localidade") or ""))
+    if explicit:
+        return explicit
+    for loc in perfil.get("filtros_linkedin", {}).get("localidades") or []:
+        if isinstance(loc, dict):
+            loc_str = _normalize_serpapi_location(str(loc.get("location") or ""))
+            if loc_str and common.norm_text(loc_str) not in ("brasil", "brazil"):
+                return loc_str
+    city_label = _normalize_serpapi_location(common.default_city_state_label(perfil))
+    if city_label:
+        return city_label
+    return _normalize_serpapi_location(common.default_country(perfil))
+
+
+def _extract_jooble_job_age(link: str) -> int | None:
+    try:
+        qs = parse_qs(urlsplit(str(link or "").strip()).query)
+    except ValueError:
+        return None
+    for key in ("jobAge", "jobage"):
+        vals = qs.get(key)
+        if vals and vals[0].strip().isdigit():
+            return int(vals[0].strip())
+    return None
 
 
 def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]]:
@@ -32,7 +65,7 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
         return []
 
     chips = "date_posted:today" if hours <= 36 else ("date_posted:3days" if hours <= 72 else "date_posted:week")
-    loc_cfg = str(cfg.get("localidade") or common.default_city_state_label(perfil) or common.default_country(perfil)).strip()
+    loc_cfg = _resolve_serpapi_location(cfg, perfil)
     hl = str(cfg.get("hl") or common.default_language_code(perfil)).strip()
     gl = str(cfg.get("gl") or "br").strip().lower()
     country_remote = common.default_country(perfil)
@@ -137,6 +170,7 @@ def collect_adzuna(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
         return []
 
     max_days = max(1, math.ceil(hours / 24))
+    max_days = max(1, math.ceil(hours / 24))
     loc_cfg = str(cfg.get("localidade") or common.default_city_state_label(perfil)).strip()
     country = str(cfg.get("pais") or "br").strip().lower()
     allowed_cities = _get_allowed_cities(perfil)
@@ -227,6 +261,7 @@ def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
         stats["connectors"]["jooble"] = {"status": "skipped_missing_key", "env_var": env_var, "raw": 0}
         return []
 
+    max_days = max(1, math.ceil(hours / 24))
     loc_cfg = str(cfg.get("localidade") or common.default_city_state_label(perfil)).strip()
     jooble_host = str(cfg.get("host") or "br.jooble.org").strip()
     country_remote = str(cfg.get("pais_remoto") or "Brasil").strip()
@@ -276,6 +311,9 @@ def collect_jooble(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any]
                         outside_geo_spec=outside_geo_spec,
                     )
                     link = str(job.get("link") or "").strip()
+                    job_age = _extract_jooble_job_age(link)
+                    if job_age is not None and job_age > max_days:
+                        continue
                     source_name = str(job.get("source") or "Jooble").strip()
                     cand = common._normalize_candidate(
                         fonte="jooble",

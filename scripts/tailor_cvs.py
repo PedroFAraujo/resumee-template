@@ -168,6 +168,22 @@ def build_experiences(vaga: dict, tags: list[str], cv_cfg: dict) -> list[dict]:
     tag_set = set(tags)
     built: list[dict] = []
 
+    req_terms = [
+        re.sub(r"\s+", " ", str(t)).strip().lower()
+        for t in ((cv_cfg.get("verificacao_pdf") or {}).get("termos_obrigatorios") or [])
+        if str(t).strip()
+    ]
+    cand = cv_cfg.get("candidato") or {}
+    baseline_parts = [
+        str(cand.get("nome_completo") or ""),
+        str(cand.get("linha_contato") or ""),
+        *[str(x) for x in (cv_cfg.get("formacao") or [])],
+        *[str(x) for x in (cv_cfg.get("idiomas_cursos") or [])],
+        *[str(x) for x in (cv_cfg.get("skills_padrao") or [])],
+    ]
+    baseline_norm = re.sub(r"\s+", " ", " ".join(baseline_parts)).lower()
+    pending_exp_terms = [t for t in req_terms if t not in baseline_norm]
+
     for exp in cv_cfg.get("experiencias", []):
         role_map = exp.get("cargo_por_frente") or {}
         role = role_map.get(frente) or exp.get("cargo_padrao") or ""
@@ -184,13 +200,43 @@ def build_experiences(vaga: dict, tags: list[str], cv_cfg: dict) -> list[dict]:
             return (-score, prio)
 
         ordered = sorted(raw_bullets, key=_score)
-        bullets = [b["texto"] for b in ordered[:max_bullets] if b.get("texto")]
+        chosen = [b["texto"] for b in ordered[:max_bullets] if b.get("texto")]
+        chosen_norm = re.sub(r"\s+", " ", " ".join(chosen)).lower()
+        pending_exp_terms = [t for t in pending_exp_terms if t not in chosen_norm]
+
+        if pending_exp_terms and len(ordered) > max_bullets:
+            protected_indices: set[int] = set()
+            for idx_c, c_txt in enumerate(chosen):
+                c_low = re.sub(r"\s+", " ", c_txt).lower()
+                if any(t in c_low for t in req_terms):
+                    protected_indices.add(idx_c)
+
+            for extra_b in ordered[max_bullets:]:
+                extra_txt = str(extra_b.get("texto") or "").strip()
+                if not extra_txt:
+                    continue
+                extra_low = re.sub(r"\s+", " ", extra_txt).lower()
+                matched_terms = [t for t in pending_exp_terms if t in extra_low]
+                if not matched_terms:
+                    continue
+                replace_idx = next(
+                    (i for i in range(len(chosen) - 1, -1, -1) if i not in protected_indices),
+                    None,
+                )
+                if replace_idx is None:
+                    break
+                chosen[replace_idx] = extra_txt
+                protected_indices.add(replace_idx)
+                pending_exp_terms = [t for t in pending_exp_terms if t not in matched_terms]
+                if not pending_exp_terms:
+                    break
+
         built.append(
             {
                 "company": exp.get("empresa", ""),
                 "period": exp.get("periodo", ""),
                 "role": role,
-                "bullets": bullets,
+                "bullets": chosen,
             }
         )
     return built
