@@ -90,9 +90,13 @@ git clone https://github.com/PedroFAraujo/resumee-template.git meu-buscador-vaga
 cd meu-buscador-vagas
 ```
 
-### 2. Inicializar os arquivos locais
+### 2. Inicializar os arquivos locais (ou usar o Wizard interativo)
 
 ```bash
+# Modo guiado interativo (recomendado para novos usuários):
+uv run resumee setup --wizard
+
+# Ou criação direta a partir dos arquivos de exemplo:
 python3 scripts/setup.py
 ```
 

@@ -6,7 +6,18 @@ async (page) => {
 
   const pauseTokens = (CFG.pauseTokens || ['viag', 'salar', 'pretens', 'remunerac', 'planta']).map(norm).filter(Boolean);
   const restrictedCities = (CFG.restrictedCities || []).map(norm).filter(Boolean);
+  const hybridAvailableCities = (CFG.hybridAvailableCities || []).map(norm).filter(Boolean);
+  const salaryClt = CFG.salaryClt ? String(CFG.salaryClt).replace(/\D+/g, '') : '';
+  const englishLevelNorm = CFG.englishLevel ? norm(String(CFG.englishLevel)) : '';
   const weekendTokens = ['sabado', 'domingo', 'finais de semana', 'final de semana', '6x1', '6 x 1'];
+
+  const ENGLISH_SYNONYMS = {
+    basico: ['basico', 'basic', 'a1', 'a2', 'iniciante', 'beginner', 'elementary'],
+    intermediario: ['intermediario', 'intermediate', 'b1', 'b2', 'conversacional', 'conversational'],
+    avancado: ['avancado', 'advanced', 'c1', 'proficient'],
+    fluente: ['fluente', 'fluent', 'c2', 'native', 'nativo', 'bilingue', 'bilingual'],
+  };
+  const englishTokens = ENGLISH_SYNONYMS[englishLevelNorm] || (englishLevelNorm ? [englishLevelNorm] : []);
 
   const allSensitiveTokens = [
     ...pauseTokens,
@@ -15,6 +26,17 @@ async (page) => {
   ];
   const sensitiveRe = allSensitiveTokens.length > 0
     ? new RegExp(allSensitiveTokens.map(escapeRe).join('|'))
+    : null;
+  const restrictedCityRe = restrictedCities.length > 0
+    ? new RegExp(restrictedCities.map(escapeRe).join('|'))
+    : null;
+  const nonSalarySensitiveTokens = [
+    ...pauseTokens.filter(t => !/(salar|pretens|remunerac)/.test(t)),
+    ...restrictedCities,
+    ...(CFG.availableWeekends ? [] : weekendTokens),
+  ];
+  const nonSalaryPauseRe = nonSalarySensitiveTokens.length > 0
+    ? new RegExp(nonSalarySensitiveTokens.map(escapeRe).join('|'))
     : null;
 
   async function checkBlockedState() {
@@ -85,21 +107,104 @@ async (page) => {
       .filter(e => Boolean(e) && !IGNORABLE_INFO_RE.test(e));
   }
 
+  async function getFieldLabelText(el) {
+    const wrapped = await el.evaluate((node) => {
+      const container = node.closest('.jobs-easy-apply-form-element, .fb-dash-form-element, [data-test-form-element], div');
+      const containerTxt = container ? (container.innerText || '') : '';
+      const aria = node.getAttribute('aria-label') || '';
+      const ph = node.getAttribute('placeholder') || '';
+      return `${aria}\n${ph}\n${containerTxt}`;
+    }).catch(() => '');
+    return norm(wrapped);
+  }
+
   async function fillSafeDefaults() {
-    if (!CFG.immediateStart) return;
     const groups = dialog.locator('fieldset, [role="radiogroup"]');
-    const count = await groups.count();
+    const count = await groups.count().catch(() => 0);
     for (let i = 0; i < count; i++) {
       const grp = groups.nth(i);
       if (!(await grp.isVisible().catch(() => false))) continue;
       const txt = norm(await grp.innerText().catch(() => ''));
-      if (sensitiveRe && sensitiveRe.test(txt)) continue;
-      if (/inicio imediato|disponibilidade imediata|immediate start/.test(txt)) {
-        const checked = await grp.locator('input[type="radio"]:checked').count();
-        if (checked === 0) {
-          const yesOpt = grp.locator('label, [role="radio"], p').filter({ hasText: /^(Sim|Yes)$/i }).first();
-          if (await yesOpt.isVisible().catch(() => false)) {
-            await yesOpt.click();
+      const checked = await grp.locator('input[type="radio"]:checked').count().catch(() => 0);
+      if (checked > 0) continue;
+
+      if (CFG.immediateStart && !(sensitiveRe && sensitiveRe.test(txt)) && /inicio imediato|disponibilidade imediata|immediate start/.test(txt)) {
+        const yesOpt = grp.locator('label, [role="radio"], p').filter({ hasText: /^(Sim|Yes)$/i }).first();
+        if (await yesOpt.isVisible().catch(() => false)) {
+          await yesOpt.click();
+          continue;
+        }
+      }
+
+      if (englishTokens.length > 0 && /\b(ingles|english)\b/.test(txt) && !(restrictedCityRe && restrictedCityRe.test(txt))) {
+        const opts = grp.locator('label, [role="radio"], p');
+        const optCount = await opts.count().catch(() => 0);
+        for (let j = 0; j < optCount; j++) {
+          const opt = opts.nth(j);
+          const optTxt = norm(await opt.innerText().catch(() => ''));
+          if (optTxt && englishTokens.some(tok => new RegExp(`\\b${escapeRe(tok)}\\b`).test(optTxt))) {
+            if (await opt.isVisible().catch(() => false)) {
+              await opt.click();
+              break;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (
+        hybridAvailableCities.length > 0 &&
+        !(sensitiveRe && sensitiveRe.test(txt)) &&
+        /(presencial|hibrid|hybrid|on[- ]site|trabalhar em|atuar em|disponibilidade|commute|desloc)/.test(txt) &&
+        hybridAvailableCities.some(c => txt.includes(c))
+      ) {
+        const yesOpt = grp.locator('label, [role="radio"], p').filter({ hasText: /^(Sim|Yes)$/i }).first();
+        if (await yesOpt.isVisible().catch(() => false)) {
+          await yesOpt.click();
+        }
+      }
+    }
+
+    if (salaryClt) {
+      const SALARY_Q_RE = /(pretens[aã]o\s+salarial|expectativa\s+salarial|sal[aá]rio\s+(?:pretendido|esperado|desejado|clt)|remunera[cç][aã]o\s+pretendida|expected\s+salary|salary\s+expectation)/;
+      const PJ_GUARD_RE = /\bpj\b|pessoa\s+juridica|valor\s+hora|\bhourly\b|nota\s+fiscal/;
+      const inputs = dialog.locator('input[type="text"], input[type="number"], input:not([type])');
+      const inpCount = await inputs.count().catch(() => 0);
+      for (let i = 0; i < inpCount; i++) {
+        const inp = inputs.nth(i);
+        if (!(await inp.isVisible().catch(() => false))) continue;
+        const curVal = (await inp.inputValue().catch(() => '')).trim();
+        if (curVal) continue;
+        const labelTxt = await getFieldLabelText(inp);
+        if (!SALARY_Q_RE.test(labelTxt) || PJ_GUARD_RE.test(labelTxt)) continue;
+        if (nonSalaryPauseRe && nonSalaryPauseRe.test(labelTxt)) continue;
+        await inp.fill(salaryClt);
+      }
+    }
+
+    if (englishTokens.length > 0) {
+      const selects = dialog.locator('select');
+      const selCount = await selects.count().catch(() => 0);
+      for (let i = 0; i < selCount; i++) {
+        const sel = selects.nth(i);
+        if (!(await sel.isVisible().catch(() => false))) continue;
+        const curVal = norm((await sel.inputValue().catch(() => '')).trim());
+        if (curVal && !/^(select|selecion)/.test(curVal)) continue;
+        const labelTxt = await getFieldLabelText(sel);
+        if (!/\b(ingles|english)\b/.test(labelTxt)) continue;
+        const opts = sel.locator('option');
+        const optCount = await opts.count().catch(() => 0);
+        for (let j = 0; j < optCount; j++) {
+          const opt = opts.nth(j);
+          const optTxt = norm(await opt.innerText().catch(() => ''));
+          if (optTxt && englishTokens.some(tok => new RegExp(`\\b${escapeRe(tok)}\\b`).test(optTxt))) {
+            const val = await opt.getAttribute('value').catch(() => null);
+            if (val !== null) {
+              await sel.selectOption(val);
+            } else {
+              await sel.selectOption({ index: j });
+            }
+            break;
           }
         }
       }

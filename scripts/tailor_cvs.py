@@ -80,7 +80,33 @@ def build_subtitle(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
     return f"{cargo_upper}  |  {' • '.join(specs[:3])}"
 
 
-def build_summary(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
+def _cv_baseline_norm(cv_cfg: dict) -> str:
+    cand = cv_cfg.get("candidato") or {}
+    baseline_parts = [
+        str(cand.get("nome_completo") or ""),
+        str(cand.get("linha_contato") or ""),
+        *[str(x) for x in (cv_cfg.get("formacao") or [])],
+        *[str(x) for x in (cv_cfg.get("idiomas_cursos") or [])],
+        *[str(x) for x in (cv_cfg.get("skills_padrao") or [])],
+    ]
+    return re.sub(r"\s+", " ", " ".join(baseline_parts)).lower()
+
+
+def _required_pdf_terms(cv_cfg: dict) -> list[str]:
+    return [
+        re.sub(r"\s+", " ", str(t)).strip().lower()
+        for t in ((cv_cfg.get("verificacao_pdf") or {}).get("termos_obrigatorios") or [])
+        if str(t).strip()
+    ]
+
+
+def build_summary(
+    vaga: dict,
+    tags: list[str],
+    cv_cfg: dict,
+    *,
+    max_destaques_override: int | None = None,
+) -> str:
     labels = generate_cvs.get_cv_labels(cv_cfg)
     cargo_raw = (vaga.get("Cargo") or "").strip()
     cargo = _clean_cargo_title(cargo_raw) or cargo_raw or labels["default_role"]
@@ -88,7 +114,8 @@ def build_summary(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
     tpl = cv_cfg.get("resumo_template", {})
     tag_rules = cv_cfg.get("tags_personalizacao", {})
 
-    max_destaques = int(tpl.get("max_destaques") or 4)
+    default_max = int(tpl.get("max_destaques") or 4)
+    max_destaques = max(1, int(max_destaques_override)) if max_destaques_override is not None else default_max
     highlights: list[str] = []
     for t in tags:
         d = (tag_rules.get(t, {}).get("destaque_resumo") or "").strip()
@@ -99,7 +126,36 @@ def build_summary(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
         frente_cfg = _find_frente_cfg(cv_cfg, vaga.get("Frente", ""))
         highlights = list(frente_cfg.get("destaques_fallback") or [])
 
-    selected = "; ".join(highlights[:max_destaques])
+    chosen_highlights = highlights[:max_destaques]
+    if len(highlights) > max_destaques:
+        baseline_norm = _cv_baseline_norm(cv_cfg)
+        req_terms = [t for t in _required_pdf_terms(cv_cfg) if t not in baseline_norm]
+        chosen_norm = re.sub(r"\s+", " ", " ".join(chosen_highlights)).lower()
+        missing_req = [t for t in req_terms if t not in chosen_norm]
+        if missing_req:
+            protected_idx = {
+                idx
+                for idx, h in enumerate(chosen_highlights)
+                if any(t in re.sub(r"\s+", " ", h).lower() for t in req_terms)
+            }
+            for extra_h in highlights[max_destaques:]:
+                extra_low = re.sub(r"\s+", " ", extra_h).lower()
+                matched = [t for t in missing_req if t in extra_low]
+                if not matched:
+                    continue
+                rep_idx = next(
+                    (i for i in range(len(chosen_highlights) - 1, -1, -1) if i not in protected_idx),
+                    None,
+                )
+                if rep_idx is None:
+                    break
+                chosen_highlights[rep_idx] = extra_h
+                protected_idx.add(rep_idx)
+                missing_req = [t for t in missing_req if t not in matched]
+                if not missing_req:
+                    break
+
+    selected = "; ".join(chosen_highlights)
 
     nota_cfg = tpl.get("nota_setor_condicional", {})
     gatilhos = set(nota_cfg.get("tags_gatilho") or [])
@@ -163,31 +219,39 @@ def build_skills(vaga: dict, tags: list[str], cv_cfg: dict) -> str:
     return " • ".join(selected)
 
 
-def build_experiences(vaga: dict, tags: list[str], cv_cfg: dict) -> list[dict]:
+def build_experiences(
+    vaga: dict,
+    tags: list[str],
+    cv_cfg: dict,
+    *,
+    oldest_exp_bullet_delta: int = 0,
+) -> list[dict]:
     frente = vaga.get("Frente", "")
     tag_set = set(tags)
     built: list[dict] = []
 
-    req_terms = [
-        re.sub(r"\s+", " ", str(t)).strip().lower()
-        for t in ((cv_cfg.get("verificacao_pdf") or {}).get("termos_obrigatorios") or [])
-        if str(t).strip()
-    ]
-    cand = cv_cfg.get("candidato") or {}
-    baseline_parts = [
-        str(cand.get("nome_completo") or ""),
-        str(cand.get("linha_contato") or ""),
-        *[str(x) for x in (cv_cfg.get("formacao") or [])],
-        *[str(x) for x in (cv_cfg.get("idiomas_cursos") or [])],
-        *[str(x) for x in (cv_cfg.get("skills_padrao") or [])],
-    ]
-    baseline_norm = re.sub(r"\s+", " ", " ".join(baseline_parts)).lower()
+    req_terms = _required_pdf_terms(cv_cfg)
+    baseline_norm = _cv_baseline_norm(cv_cfg)
     pending_exp_terms = [t for t in req_terms if t not in baseline_norm]
 
-    for exp in cv_cfg.get("experiencias", []):
+    raw_exps = list(cv_cfg.get("experiencias", []))
+    exp_caps = [max(1, int(exp.get("max_bullets") or 3)) for exp in raw_exps]
+    remaining_delta = max(0, int(oldest_exp_bullet_delta))
+    while remaining_delta > 0 and exp_caps:
+        reduced = False
+        for idx in range(len(exp_caps) - 1, -1, -1):
+            if exp_caps[idx] > 1:
+                exp_caps[idx] -= 1
+                remaining_delta -= 1
+                reduced = True
+                break
+        if not reduced:
+            break
+
+    for exp_idx, exp in enumerate(raw_exps):
         role_map = exp.get("cargo_por_frente") or {}
         role = role_map.get(frente) or exp.get("cargo_padrao") or ""
-        max_bullets = int(exp.get("max_bullets") or 3)
+        max_bullets = exp_caps[exp_idx]
         raw_bullets = exp.get("bullets") or []
 
         def _score(b: dict) -> tuple[int, int]:
@@ -224,9 +288,11 @@ def build_experiences(vaga: dict, tags: list[str], cv_cfg: dict) -> list[dict]:
                     None,
                 )
                 if replace_idx is None:
-                    break
-                chosen[replace_idx] = extra_txt
-                protected_indices.add(replace_idx)
+                    chosen.append(extra_txt)
+                    protected_indices.add(len(chosen) - 1)
+                else:
+                    chosen[replace_idx] = extra_txt
+                    protected_indices.add(replace_idx)
                 pending_exp_terms = [t for t in pending_exp_terms if t not in matched_terms]
                 if not pending_exp_terms:
                     break
@@ -242,17 +308,47 @@ def build_experiences(vaga: dict, tags: list[str], cv_cfg: dict) -> list[dict]:
     return built
 
 
+def _compaction_plans(cv_cfg: dict) -> list[tuple[int | None, int]]:
+    """Sequência progressiva segura de compactação antes de falhar por 1 página."""
+    default_max = max(1, int((cv_cfg.get("resumo_template") or {}).get("max_destaques") or 4))
+    candidates: list[tuple[int | None, int]] = [(None, 0)]
+    if default_max > 3:
+        candidates.append((3, 0))
+    if default_max > 2:
+        candidates.append((2, 0))
+    candidates.append((min(2, default_max), 1))
+    candidates.append((min(2, default_max), 2))
+
+    seen_eff: set[tuple[int, int]] = set()
+    plans: list[tuple[int | None, int]] = []
+    for max_d, delta in candidates:
+        eff = (default_max if max_d is None else max_d, delta)
+        if eff in seen_eff:
+            continue
+        seen_eff.add(eff)
+        plans.append((max_d, delta))
+    return plans
+
+
+def _is_page_overflow_error(exc: BaseException) -> bool:
+    low = str(exc).lower()
+    return "excedeu 1 página" in low or "excedeu 1 pagina" in low
+
+
 def _prepare_cv_payload(
     job_id: str,
     vaga: dict,
     cv_cfg: dict,
     out_dir: Path | None = None,
+    *,
+    max_destaques_override: int | None = None,
+    oldest_exp_bullet_delta: int = 0,
 ) -> tuple[str, str, str, list[dict], Path]:
     tags = detect_tags(vaga, cv_cfg)
     subtitle = build_subtitle(vaga, tags, cv_cfg)
-    summary = build_summary(vaga, tags, cv_cfg)
+    summary = build_summary(vaga, tags, cv_cfg, max_destaques_override=max_destaques_override)
     skills = build_skills(vaga, tags, cv_cfg)
-    experiences = build_experiences(vaga, tags, cv_cfg)
+    experiences = build_experiences(vaga, tags, cv_cfg, oldest_exp_bullet_delta=oldest_exp_bullet_delta)
 
     prefixo = common.slugify(cv_cfg.get("candidato", {}).get("prefixo_arquivo") or "Candidato", max_len=20)
     empresa_slug = common.slugify(vaga.get("Nome da Empresa") or "Empresa")
@@ -268,19 +364,45 @@ def generate_for_job(
     page: Any = None,
     chrome_bin: str | None = None,
     out_dir: Path | None = None,
+    *,
+    meta_out: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
-    subtitle, summary, skills, experiences, pdf_path = _prepare_cv_payload(job_id, vaga, cv_cfg, out_dir=out_dir)
-    generate_cvs.render_one_page_pdf(
-        cv_cfg,
-        subtitle,
-        summary,
-        skills,
-        experiences,
-        pdf_path,
-        page=page,
-        chrome_bin=chrome_bin,
-    )
-    return job_id, str(pdf_path)
+    plans = _compaction_plans(cv_cfg)
+    last_exc: AssertionError | None = None
+    for level_idx, (max_d, bullet_delta) in enumerate(plans):
+        subtitle, summary, skills, experiences, pdf_path = _prepare_cv_payload(
+            job_id,
+            vaga,
+            cv_cfg,
+            out_dir=out_dir,
+            max_destaques_override=max_d,
+            oldest_exp_bullet_delta=bullet_delta,
+        )
+        try:
+            generate_cvs.render_one_page_pdf(
+                cv_cfg,
+                subtitle,
+                summary,
+                skills,
+                experiences,
+                pdf_path,
+                page=page,
+                chrome_bin=chrome_bin,
+            )
+            if meta_out is not None:
+                meta_out["compacted"] = level_idx > 0
+                meta_out["compaction_level"] = level_idx
+            if level_idx > 0:
+                print(f"[compactado] {pdf_path.name}: fallback nível {level_idx} ajustado para 1 página ATS.")
+            return job_id, str(pdf_path)
+        except AssertionError as exc:
+            if _is_page_overflow_error(exc) and level_idx + 1 < len(plans):
+                last_exc = exc
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"Falha inesperada ao gerar PDF para {job_id}")
 
 
 async def _generate_batch_async(
@@ -315,26 +437,45 @@ async def _generate_batch_async(
                 async with sem:
                     page = await browser.new_page()
                     try:
-                        subtitle, summary, skills, experiences, pdf_path = _prepare_cv_payload(
-                            jid,
-                            vaga,
-                            cv_cfg,
-                            out_dir=out_dir,
-                        )
-                        await generate_cvs.render_one_page_pdf_async(
-                            cv_cfg,
-                            subtitle,
-                            summary,
-                            skills,
-                            experiences,
-                            pdf_path,
-                            page=page,
-                        )
-                        pdf_str = str(pdf_path)
+                        plans = _compaction_plans(cv_cfg)
+                        pdf_path_final: Path | None = None
+                        compacted_level = 0
+                        for level_idx, (max_d, bullet_delta) in enumerate(plans):
+                            subtitle, summary, skills, experiences, pdf_path = _prepare_cv_payload(
+                                jid,
+                                vaga,
+                                cv_cfg,
+                                out_dir=out_dir,
+                                max_destaques_override=max_d,
+                                oldest_exp_bullet_delta=bullet_delta,
+                            )
+                            try:
+                                await generate_cvs.render_one_page_pdf_async(
+                                    cv_cfg,
+                                    subtitle,
+                                    summary,
+                                    skills,
+                                    experiences,
+                                    pdf_path,
+                                    page=page,
+                                )
+                                pdf_path_final = pdf_path
+                                compacted_level = level_idx
+                                break
+                            except AssertionError as exc:
+                                if _is_page_overflow_error(exc) and level_idx + 1 < len(plans):
+                                    continue
+                                raise
+                        assert pdf_path_final is not None
+                        pdf_str = str(pdf_path_final)
                         results[jid] = pdf_str
+                        if compacted_level > 0:
+                            print(f"[compactado] {pdf_path_final.name}: fallback nível {compacted_level} ajustado para 1 página ATS.")
                         async with cp_lock:
                             completed_map = cp_state.setdefault("completed", {})
                             completed_map[jid] = pdf_str
+                            if compacted_level > 0:
+                                cp_state.setdefault("compacted", {})[jid] = compacted_level
                             if run_id and db_path is not None:
                                 storage.update_run_checkpoint(run_id, cp_state, db_path)
                     except Exception as exc:

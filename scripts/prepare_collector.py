@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -199,11 +200,24 @@ def main() -> None:
         render_js_template(JS_TEMPLATE, "__INPUT_JSON__", payload),
     )
 
+    raw_salary = respostas.get("pretensao_salarial_clt")
+    salary_digits = re.sub(r"\D+", "", str(raw_salary)) if raw_salary is not None else ""
+    raw_english = respostas.get("nivel_ingles")
+    english_level = str(raw_english).strip() if raw_english is not None else ""
+    hybrid_cities = [
+        str(c).strip()
+        for c in (respostas.get("cidades_disponiveis_hibrido") or [])
+        if str(c).strip()
+    ]
+
     finish_cfg = {
         "immediateStart": bool(respostas.get("disponibilidade_inicio_imediato", True)),
         "availableWeekends": bool(respostas.get("disponivel_finais_de_semana", False)),
         "restrictedCities": restricted_cities,
         "pauseTokens": respostas.get("palavras_pausar_manual", ["viag", "salar", "pretens", "remunerac", "planta"]),
+        "salaryClt": salary_digits or None,
+        "englishLevel": english_level or None,
+        "hybridAvailableCities": hybrid_cities,
     }
     finish_out_path = Path(args.finish_out)
     common.atomic_write_text(

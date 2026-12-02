@@ -94,6 +94,9 @@
         "disponibilidade_inicio_imediato": { "type": "boolean" },
         "disponivel_finais_de_semana": { "type": "boolean" },
         "cidades_nao_disponiveis_presencial_hibrido": { "type": "array", "items": { "type": "string" } },
+        "cidades_disponiveis_hibrido": { "type": "array", "items": { "type": "string" } },
+        "pretensao_salarial_clt": { "type": ["integer", "number", "string", "null"] },
+        "nivel_ingles": { "type": ["string", "null"], "enum": ["Básico", "Intermediário", "Avançado", "Fluente", null] },
         "palavras_pausar_manual": { "type": "array", "items": { "type": "string" } }
       }
     },

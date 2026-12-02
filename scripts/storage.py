@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     frente      TEXT NOT NULL DEFAULT '',
     empresa     TEXT NOT NULL DEFAULT '',
     cargo       TEXT NOT NULL DEFAULT '',
+    estagio     TEXT NOT NULL DEFAULT '',
     updated_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
@@ -86,15 +87,21 @@ def open_connection(db_path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(db_path: Path) -> None:
-    """Inicializa as tabelas e índices SQLite caso ainda não existam."""
+    """Inicializa as tabelas e índices SQLite e garante migração retrocompatível de colunas."""
     with open_connection(db_path) as conn:
         with conn:
             conn.executescript(SCHEMA_SQL)
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(jobs);").fetchall()}
+            if "estagio" not in cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN estagio TEXT NOT NULL DEFAULT '';")
 
 
 def _job_columns_from_row(job_id: str, row: dict[str, Any], updated_at: str) -> tuple[str, ...]:
     row_copy = dict(row)
     row_copy["job_id"] = job_id
+    estagio_val = str(row_copy.get("Estágio") or row_copy.get("estagio") or "").strip()
+    if estagio_val or "Estágio" in row_copy:
+        row_copy["Estágio"] = estagio_val
     return (
         job_id,
         json.dumps(row_copy, ensure_ascii=False),
@@ -104,6 +111,7 @@ def _job_columns_from_row(job_id: str, row: dict[str, Any], updated_at: str) -> 
         str(row_copy.get("Frente") or ""),
         str(row_copy.get("Nome da Empresa") or ""),
         str(row_copy.get("Cargo") or ""),
+        estagio_val,
         updated_at,
     )
 
@@ -141,8 +149,8 @@ def migrate_from_json_if_needed(db_path: Path, json_path: Path | None) -> bool:
                 conn.executemany(
                     """
                     INSERT OR REPLACE INTO jobs
-                    (job_id, data_json, status, data_coleta, origem, frente, empresa, cargo, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (job_id, data_json, status, data_coleta, origem, frente, empresa, cargo, estagio, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     records,
                 )
@@ -156,7 +164,7 @@ def load_all_jobs(db_path: Path, legacy_json_path: Path | None = None) -> dict[s
     """Carrega todas as vagas do SQLite no formato legado {'updated_at', 'vagas'}."""
     migrate_from_json_if_needed(db_path, legacy_json_path)
     with open_connection(db_path) as conn:
-        rows = conn.execute("SELECT job_id, data_json, updated_at FROM jobs;").fetchall()
+        rows = conn.execute("SELECT job_id, data_json, estagio, updated_at FROM jobs;").fetchall()
         vagas: dict[str, dict[str, Any]] = {}
         latest_ts = ""
         for rec in rows:
@@ -167,6 +175,9 @@ def load_all_jobs(db_path: Path, legacy_json_path: Path | None = None) -> dict[s
                 parsed = {}
             if isinstance(parsed, dict):
                 parsed["job_id"] = jid
+                est_col = str(rec["estagio"] or "").strip()
+                if not str(parsed.get("Estágio") or "").strip():
+                    parsed["Estágio"] = est_col
                 vagas[jid] = parsed
             ts = str(rec["updated_at"] or "")
             if ts > latest_ts:
@@ -192,8 +203,8 @@ def save_all_jobs(data: dict[str, Any], db_path: Path) -> None:
                 conn.executemany(
                     """
                     INSERT OR REPLACE INTO jobs
-                    (job_id, data_json, status, data_coleta, origem, frente, empresa, cargo, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (job_id, data_json, status, data_coleta, origem, frente, empresa, cargo, estagio, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     records,
                 )
@@ -211,8 +222,8 @@ def upsert_jobs(rows: dict[str, dict[str, Any]], db_path: Path) -> None:
             conn.executemany(
                 """
                 INSERT OR REPLACE INTO jobs
-                (job_id, data_json, status, data_coleta, origem, frente, empresa, cargo, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (job_id, data_json, status, data_coleta, origem, frente, empresa, cargo, estagio, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 records,
             )

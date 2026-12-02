@@ -29,11 +29,13 @@ TAB_REJEITADAS = "Histórico (Rejeitadas)"
 TAB_LEGENDA = "Legenda"
 TAB_METRICAS = "Métricas"
 
-# Colunas A–R idênticas a tracker.COLUMNS + Coluna S oculta para Job ID
-SHEET_COLUMNS = [*tracker.COLUMNS, "Job ID"]
+# Colunas A–R idênticas a tracker.COLUMNS[:18] + Coluna S oculta para Job ID + Coluna T para Estágio
+SHEET_COLUMNS = [*tracker.COLUMNS[:18], "Job ID", "Estágio"]
 COL_JOB_ID_IDX = 18  # Coluna S (0-based)
+COL_ESTAGIO_IDX = 19  # Coluna T (0-based)
 COL_MOTIVO_IDX = 16  # Coluna Q (0-based)
-COL_WIDTHS_PX = [95, 95, 95, 145, 220, 270, 210, 125, 240, 195, 280, 320, 380, 290, 250, 260, 280, 160, 110]
+COL_WIDTHS_PX = [95, 95, 95, 145, 220, 270, 210, 125, 240, 195, 280, 320, 380, 290, 250, 260, 280, 160, 110, 165]
+POST_APPLY_STAGES = list(tracker.POST_APPLY_STAGES)
 
 DEFAULT_REJECTION_REASONS = [
     "Salário abaixo do esperado",
@@ -258,6 +260,9 @@ def _build_single_sheet_row(r: dict, perfil: dict) -> dict:
             cells.append(_cell_str(origem_val, bg_hex=bg, halign="CENTER", wrap=True))
         elif col == "Job ID":
             cells.append(_cell_str(_row_job_id(r), bg_hex=bg, halign="LEFT", wrap=False))
+        elif col == "Estágio":
+            est_val = str(r.get("Estágio") or "").strip() or ("Aguardando" if st == "Aplicado" else "")
+            cells.append(_cell_str(est_val, bg_hex=bg, halign="CENTER", wrap=True))
         elif col in ("Descrição Resumida", "Observações", "Motivo da Rejeição"):
             cells.append(_cell_str(str(r.get(col) or ""), bg_hex=bg, wrap=True))
         else:
@@ -559,6 +564,7 @@ def _build_metrics_dashboard_requests(
     by_origem: dict[str, dict[str, Any]] = metrics.get("by_origem") or {}
     by_frente: dict[str, dict[str, Any]] = metrics.get("by_frente") or {}
     por_semana: list[dict[str, Any]] = metrics.get("por_semana") or []
+    por_estagio: dict[str, int] = metrics.get("por_estagio") or {}
     top_reasons: list[dict[str, Any]] = metrics.get("top_rejection_reasons") or []
     connectors_health: dict[str, dict[str, Any]] = metrics.get("connectors_health") or {}
 
@@ -570,6 +576,7 @@ def _build_metrics_dashboard_requests(
     pendentes_manual = int(summary.get("pendentes_manual") or 0)
     taxa_aplic = float(summary.get("taxa_aplicacao_pct") or 0.0)
     taxa_rejeic = float(summary.get("taxa_rejeicao_pct") or 0.0)
+    taxa_avanco = float(summary.get("taxa_avanco_pct") or 0.0)
     comp_media = float(summary.get("compatibilidade_media") or 0.0)
 
     target_cols = 15  # Colunas A–O
@@ -612,9 +619,10 @@ def _build_metrics_dashboard_requests(
     row3 = [_empty_cell() for _ in range(target_cols)]
     row4 = [_empty_cell() for _ in range(target_cols)]
 
+    aplic_sub = f"{taxa_aplic:.1f}% total • {taxa_avanco:.1f}% avanço" if aplicadas > 0 else f"{taxa_aplic:.1f}% do total"
     cards = [
         (0, 2, "TOTAL DE VAGAS", total, "NUMBER", "#,##0", f"{len(by_origem)} origens • {len(by_frente)} frentes", "F8FAFC", "164E78", "164E78"),
-        (2, 4, "APLICADAS", aplicadas, "NUMBER", "#,##0", f"{taxa_aplic:.1f}% do total", "F0FDF4", "15803D", "15803D"),
+        (2, 4, "APLICADAS", aplicadas, "NUMBER", "#,##0", aplic_sub, "F0FDF4", "15803D", "15803D"),
         (4, 6, "REJEITADAS", rejeitadas, "NUMBER", "#,##0", f"{taxa_rejeic:.1f}% do total", "FEF2F2", "B91C1C", "B91C1C"),
         (7, 11, "PENDENTES / EXTERNAS", pendentes, "NUMBER", "#,##0", f"{externas} externas • {pendentes_manual} manual", "FFFBEB", "B45309", "B45309"),
         (11, 15, "COMPATIBILIDADE MÉDIA", round(comp_media / 100.0, 4), "PERCENT", "0.0%", "média das vagas", "F8FAFC", "0F172A", "334155"),
@@ -752,6 +760,27 @@ def _build_metrics_dashboard_requests(
         section_title="Saúde dos Conectores",
         headers=["Conector", "Execuções", "OK", "Parcial/Erro", "Brutas", "Média (ms)"],
         records=conn_records,
+    )
+
+    stage_records = [
+        [
+            _cell_str(str(stg), bold=True, valign="MIDDLE"),
+            _cell_num(int(cnt)),
+            _cell_num(
+                round(int(cnt) / max(1, aplicadas), 4) if aplicadas else 0.0,
+                num_type="PERCENT",
+                num_pattern="0.0%",
+            ),
+        ]
+        for stg, cnt in por_estagio.items()
+    ]
+    _metrics_table_spec(
+        rows_out,
+        merges,
+        borders,
+        section_title="Funil Pós-Aplicação",
+        headers=["Estágio", "Vagas", "% Aplicadas"],
+        records=stage_records,
     )
 
     chart_reqs, charts_bottom_row = _build_metrics_charts(
@@ -977,6 +1006,7 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
     updated_rejected = 0
     updated_reasons = 0
     updated_obs = 0
+    updated_stages = 0
     reverted_count = 0
     updated_ids: list[str] = []
 
@@ -998,6 +1028,7 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
         idx_obs = col_idx.get("Observações", -1)
         idx_motivo = col_idx.get("Motivo da Rejeição", -1)
         idx_job_id = col_idx.get("Job ID", -1)
+        idx_estagio = col_idx.get("Estágio", -1)
 
         for r in rows[1:]:
             if not r:
@@ -1020,6 +1051,7 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
             status_val = str(r[idx_status]).strip() if idx_status < len(r) else ""
             obs_val = str(r[idx_obs]).strip() if (0 <= idx_obs < len(r)) else ""
             motivo_val = str(r[idx_motivo]).strip() if (0 <= idx_motivo < len(r)) else ""
+            estagio_val = str(r[idx_estagio]).strip() if (0 <= idx_estagio < len(r)) else ""
 
             is_rejected = (tab_name == TAB_REJEITADAS) or (rej_val == "TRUE") or (status_val.lower() == "rejeitado")
             is_done = (not is_rejected) and ((tab_name == TAB_HISTORICO) or (done_val == "TRUE") or (status_val.lower() == "aplicado"))
@@ -1035,11 +1067,13 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
                     "status_val": status_val,
                     "obs_val": obs_val,
                     "motivo_val": motivo_val,
+                    "estagio_val": estagio_val,
                 }
             else:
                 if prio >= prev_entry["prio"]:
                     merged_obs = obs_val or prev_entry["obs_val"]
                     merged_motivo = motivo_val or prev_entry["motivo_val"]
+                    merged_estagio = estagio_val or prev_entry["estagio_val"]
                     resolved_by_jid[jid] = {
                         "prio": prio,
                         "tab_name": tab_name,
@@ -1048,12 +1082,15 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
                         "status_val": status_val,
                         "obs_val": merged_obs,
                         "motivo_val": merged_motivo,
+                        "estagio_val": merged_estagio,
                     }
                 else:
                     if not prev_entry["obs_val"] and obs_val:
                         prev_entry["obs_val"] = obs_val
                     if not prev_entry["motivo_val"] and motivo_val:
                         prev_entry["motivo_val"] = motivo_val
+                    if not prev_entry["estagio_val"] and estagio_val:
+                        prev_entry["estagio_val"] = estagio_val
 
     for jid, entry in resolved_by_jid.items():
         tab_name = entry["tab_name"]
@@ -1062,10 +1099,17 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
         status_val = entry["status_val"]
         obs_val = entry["obs_val"]
         motivo_val = entry["motivo_val"]
+        estagio_val = entry["estagio_val"]
 
         if obs_val and obs_val != (vagas[jid].get("Observações") or "").strip():
             vagas[jid]["Observações"] = obs_val
             updated_obs += 1
+            if jid not in updated_ids:
+                updated_ids.append(jid)
+
+        if estagio_val and estagio_val != (vagas[jid].get("Estágio") or "").strip():
+            vagas[jid]["Estágio"] = estagio_val
+            updated_stages += 1
             if jid not in updated_ids:
                 updated_ids.append(jid)
 
@@ -1110,7 +1154,7 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
             if jid not in updated_ids:
                 updated_ids.append(jid)
 
-    if updated_applied + updated_rejected + updated_reasons + updated_obs + reverted_count > 0:
+    if updated_applied + updated_rejected + updated_reasons + updated_obs + updated_stages + reverted_count > 0:
         tracker.save_historico(data)
         if not no_export:
             tracker.export_tables(data)
@@ -1123,6 +1167,7 @@ def pull_updates(spreadsheet_id: str, account: str, *, no_export: bool = False) 
         "pulled_rejected": updated_rejected,
         "updated_reasons": updated_reasons,
         "updated_observations": updated_obs,
+        "updated_stages": updated_stages,
         "reverted_status": reverted_count,
         "updated_job_ids": updated_ids,
         "active_rejections_count": len(rejeitadas),
@@ -1162,6 +1207,8 @@ def _desired_display_tuple(r: dict, perfil: dict) -> tuple[str, ...]:
             vals.append(origem_val)
         elif col == "Job ID":
             vals.append(_row_job_id(r))
+        elif col == "Estágio":
+            vals.append(str(r.get("Estágio") or "").strip() or ("Aguardando" if st == "Aplicado" else ""))
         else:
             vals.append(str(r.get(col) or "").strip())
     return tuple(vals)
@@ -1187,6 +1234,7 @@ def _append_tab_formatting_requests(
     perfil: dict,
     *,
     is_job_tab: bool,
+    tab_title: str = "",
 ) -> None:
     if not is_job_tab:
         return
@@ -1229,6 +1277,26 @@ def _append_tab_formatting_requests(
                 },
             }
         })
+        if tab_title == TAB_HISTORICO:
+            requests.append({
+                "setDataValidation": {
+                    "range": {
+                        "sheetId": sid,
+                        "startRowIndex": 1,
+                        "endRowIndex": row_count,
+                        "startColumnIndex": COL_ESTAGIO_IDX,
+                        "endColumnIndex": COL_ESTAGIO_IDX + 1,
+                    },
+                    "rule": {
+                        "condition": {
+                            "type": "ONE_OF_LIST",
+                            "values": [{"userEnteredValue": s} for s in POST_APPLY_STAGES],
+                        },
+                        "strict": False,
+                        "showCustomUi": True,
+                    },
+                }
+            })
         requests.append({
             "setBasicFilter": {
                 "filter": {
@@ -1243,8 +1311,16 @@ def _build_incremental_tab_requests(
     existing_sheet_rows: list[list[Any]],
     desired_rows: list[dict],
     perfil: dict,
-) -> tuple[list[dict], dict[str, int]]:
-    """Gera requests incrementais na ordem estrita: (a) updateCells, (b) deleteDimension DESC, (c) appendCells."""
+    *,
+    tab_title: str = "",
+    grid_col_count: int | None = None,
+) -> tuple[list[dict], dict[str, Any]]:
+    """Gera requests incrementais na ordem estrita: migração opcional + (a) updateCells, (b) deleteDimension DESC, (c) appendCells."""
+    existing_col_count = len(existing_sheet_rows[0]) if existing_sheet_rows else 0
+    needs_col_migration = existing_col_count < len(SHEET_COLUMNS) or (
+        grid_col_count is not None and grid_col_count < len(SHEET_COLUMNS)
+    )
+
     desired_by_id: dict[str, dict] = {_row_job_id(r): r for r in desired_rows}
     seen_existing: set[str] = set()
     updates: list[tuple[int, dict]] = []
@@ -1267,6 +1343,43 @@ def _build_incremental_tab_requests(
     inserts = [r for r in desired_rows if _row_job_id(r) not in seen_existing]
 
     requests: list[dict] = []
+    if needs_col_migration:
+        if grid_col_count is None or grid_col_count < len(SHEET_COLUMNS):
+            requests.append({
+                "updateSheetProperties": {
+                    "properties": {
+                        "sheetId": sheet_id,
+                        "gridProperties": {"columnCount": len(SHEET_COLUMNS)},
+                    },
+                    "fields": "gridProperties.columnCount",
+                }
+            })
+        requests.append({
+            "updateCells": {
+                "rows": [
+                    {
+                        "values": [
+                            _cell_str(SHEET_COLUMNS[COL_ESTAGIO_IDX], bg_hex="164E78", fg_hex="FFFFFF", bold=True, wrap=True, halign="CENTER")
+                        ]
+                    }
+                ],
+                "fields": "userEnteredValue,userEnteredFormat",
+                "start": {"sheetId": sheet_id, "rowIndex": 0, "columnIndex": COL_ESTAGIO_IDX},
+            }
+        })
+        requests.append({
+            "updateDimensionProperties": {
+                "range": {
+                    "sheetId": sheet_id,
+                    "dimension": "COLUMNS",
+                    "startIndex": COL_ESTAGIO_IDX,
+                    "endIndex": COL_ESTAGIO_IDX + 1,
+                },
+                "properties": {"pixelSize": COL_WIDTHS_PX[COL_ESTAGIO_IDX]},
+                "fields": "pixelSize",
+            }
+        })
+
     # (a) updateCells usando índices atuais antes de qualquer exclusão
     for row_idx_0, target_row in updates:
         requests.append({
@@ -1301,7 +1414,7 @@ def _build_incremental_tab_requests(
         })
 
     final_row_count = 1 + len(desired_rows)
-    if requests:
+    if requests or needs_col_migration:
         _append_tab_formatting_requests(
             requests,
             sheet_id,
@@ -1309,20 +1422,24 @@ def _build_incremental_tab_requests(
             len(SHEET_COLUMNS),
             perfil,
             is_job_tab=True,
+            tab_title=tab_title,
         )
 
-    return requests, {
+    stats_out: dict[str, Any] = {
         "updated": len(updates),
         "deleted": len(deletes),
         "inserted": len(inserts),
     }
+    if needs_col_migration:
+        stats_out["migrated_columns"] = True
+    return requests, stats_out
 
 
 def _supports_incremental_tab(existing_rows: list[list[Any]]) -> bool:
     if not existing_rows:
         return False
     headers = [str(h).strip() for h in existing_rows[0]]
-    return len(headers) >= len(SHEET_COLUMNS) and headers[COL_JOB_ID_IDX] == "Job ID"
+    return len(headers) >= (COL_JOB_ID_IDX + 1) and headers[COL_JOB_ID_IDX] == "Job ID"
 
 
 def push_all(
@@ -1405,7 +1522,7 @@ def push_all(
                 }
             })
 
-        _append_tab_formatting_requests(requests, sid, len(grid_rows), target_cols, perfil, is_job_tab=is_job_tab)
+        _append_tab_formatting_requests(requests, sid, len(grid_rows), target_cols, perfil, is_job_tab=is_job_tab, tab_title=title)
 
         if title == TAB_PENDENTES:
             requests.append({
@@ -1448,7 +1565,15 @@ def push_all(
         existing_rows = existing_tabs.get(title) or []
         if not full_rebuild and _supports_incremental_tab(existing_rows):
             sid = by_title[title].get("sheetId", 0)
-            inc_reqs, inc_stats = _build_incremental_tab_requests(sid, existing_rows, row_list, perfil)
+            grid_cols = int(by_title[title].get("gridProperties", {}).get("columnCount") or 0)
+            inc_reqs, inc_stats = _build_incremental_tab_requests(
+                sid,
+                existing_rows,
+                row_list,
+                perfil,
+                tab_title=title,
+                grid_col_count=grid_cols,
+            )
             requests.extend(inc_reqs)
             incremental_summary[title] = {"mode": "incremental", **inc_stats}
         else:

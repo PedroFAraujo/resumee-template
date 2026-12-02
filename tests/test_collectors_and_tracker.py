@@ -156,13 +156,13 @@ class TestTracker(unittest.TestCase):
         self.assertEqual(tracker.infer_origem("Externo (carreiras.empresa.com.br)", "https://carreiras.empresa.com.br/vaga/1"), "carreiras.empresa.com.br")
         self.assertEqual(tracker.infer_origem("", "https://carreiras.empresa.com.br/vaga/1"), "Site da Empresa")
 
-        self.assertEqual(len(tracker.COLUMNS), 18)
-        self.assertEqual(tracker.COLUMNS[-1], "Origem")
-        self.assertEqual(len(tracker.COLUMN_WIDTHS), 18)
-        self.assertEqual(len(gsheets_sync.SHEET_COLUMNS), 19)
-        self.assertEqual(gsheets_sync.SHEET_COLUMNS[:18], tracker.COLUMNS)
-        self.assertEqual(gsheets_sync.SHEET_COLUMNS[-1], "Job ID")
-        self.assertEqual(len(gsheets_sync.COL_WIDTHS_PX), 19)
+        self.assertEqual(len(tracker.COLUMNS), 19)
+        self.assertEqual(tracker.COLUMNS[-2:], ["Origem", "Estágio"])
+        self.assertEqual(len(tracker.COLUMN_WIDTHS), 19)
+        self.assertEqual(len(gsheets_sync.SHEET_COLUMNS), 20)
+        self.assertEqual(gsheets_sync.SHEET_COLUMNS[:18], tracker.COLUMNS[:18])
+        self.assertEqual(gsheets_sync.SHEET_COLUMNS[-2:], ["Job ID", "Estágio"])
+        self.assertEqual(len(gsheets_sync.COL_WIDTHS_PX), 20)
 
         perfil = json.loads(PERFIL_EXAMPLE_PATH.read_text(encoding="utf-8"))
         _, row = tracker.normalize_row(

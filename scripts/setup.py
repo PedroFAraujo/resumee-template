@@ -10,7 +10,9 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -18,6 +20,189 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import common  # noqa: E402
 import schemas  # noqa: E402
+
+
+def validate_configs(perfil: dict[str, Any], cv_cfg: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Valida schemas JSON e consistência cruzada entre perfil_busca e curriculo_base."""
+    issues: list[str] = []
+    warnings: list[str] = []
+    for err in schemas.validate_schema(perfil, "perfil_busca.schema.json"):
+        issues.append(f"perfil_busca.json -> {err}")
+    for err in schemas.validate_schema(cv_cfg, "curriculo_base.schema.json"):
+        issues.append(f"curriculo_base.json -> {err}")
+    cross_issues, cross_warnings = schemas.validate_cross_references(perfil, cv_cfg)
+    issues.extend(cross_issues)
+    warnings.extend(cross_warnings)
+    return issues, warnings
+
+
+def cmd_wizard(
+    *,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], Any] | None = None,
+) -> int:
+    """Wizard interativo no terminal para inicializar e personalizar perfil_busca.json e curriculo_base.json."""
+    read_input = input_fn if input_fn is not None else input
+    write_output = output_fn if output_fn is not None else print
+    common.CURRICULOS_DIR.mkdir(parents=True, exist_ok=True)
+    common.PERSONALIZADOS_DIR.mkdir(parents=True, exist_ok=True)
+    common.PLANILHAS_DIR.mkdir(parents=True, exist_ok=True)
+    _copy_if_missing(common.BASE_DIR / ".env.example", common.ENV_PATH)
+    if not common.HISTORICO_PATH.exists():
+        common.atomic_write_text(common.HISTORICO_PATH, '{\n  "vagas": {}\n}\n')
+
+    perfil_src = common.PERFIL_PATH if common.PERFIL_PATH.exists() else common.PERFIL_EXAMPLE_PATH
+    cv_src = common.CURRICULO_BASE_PATH if common.CURRICULO_BASE_PATH.exists() else common.CURRICULO_BASE_EXAMPLE_PATH
+    perfil = json.loads(perfil_src.read_text(encoding="utf-8"))
+    cv_cfg = json.loads(cv_src.read_text(encoding="utf-8"))
+
+    def _ask(label: str, default: str = "") -> str:
+        suffix = f" [{default}]" if default else ""
+        try:
+            ans = str(read_input(f"{label}{suffix}: ") or "").strip()
+        except EOFError:
+            ans = ""
+        return ans if ans else default
+
+    write_output("\n=== Wizard de Configuração — resumee-template ===")
+    write_output("Pressione Enter para aceitar o valor padrão entre colchetes.\n")
+
+    # 1) Dados básicos do candidato
+    cand = perfil.setdefault("candidato", {})
+    default_name = str(cand.get("nome") or "Maria Oliveira")
+    default_email = str(cand.get("email") or "candidato@exemplo.com")
+    default_city = str(cand.get("cidade") or "São Paulo – SP")
+    default_lang = str(perfil.get("filtros_linkedin", {}).get("idioma") or "pt-BR")
+
+    cand_name = _ask("Nome completo", default_name)
+    cand_email = _ask("E-mail principal", default_email)
+    cand_city = _ask("Cidade / UF", default_city)
+    lang_raw = _ask("Idioma (pt-BR / en-US / es)", default_lang)
+    cand_lang = lang_raw if lang_raw in ("pt-BR", "en-US", "es") else "pt-BR"
+
+    cand["nome"] = cand_name
+    cand["email"] = cand_email
+    cand["cidade"] = cand_city
+
+    # 2) Preferências de busca
+    filtros = perfil.setdefault("filtros_linkedin", {})
+    filtros["idioma"] = cand_lang
+    frentes = perfil.get("frentes") or []
+    old_primary_frente = str(frentes[0].get("nome") or "Operações e Processos") if frentes else "Operações e Processos"
+    primary_frente = _ask("Frente principal de busca", old_primary_frente)
+
+    default_terms = ", ".join(str(t) for t in (frentes[0].get("termos_busca") or frentes[0].get("buscas_booleanas") or ["Analista de Operações"])[:3]) if frentes else "Analista de Operações"
+    roles_raw = _ask("Cargos / termos-alvo (separados por vírgula)", default_terms)
+    target_roles = [r.strip() for r in roles_raw.split(",") if r.strip()] or ["Analista de Operações"]
+
+    locs = filtros.get("localidades") or []
+    default_models = ", ".join(locs[0].get("modelos") or ["Presencial", "Híbrido", "Remoto"]) if locs else "Presencial, Híbrido, Remoto"
+    models_raw = _ask("Modelos aceitos (Presencial, Híbrido, Remoto)", default_models)
+    models = [m.strip() for m in models_raw.split(",") if m.strip()] or ["Presencial", "Híbrido", "Remoto"]
+    city_only = re.split(r"\s*[–—,-]\s*", cand_city)[0].strip()
+    if locs:
+        locs[0]["modelos"] = models
+        if city_only:
+            locs[0]["nome"] = f"{city_only} ({' / '.join(models)})"
+    else:
+        filtros["localidades"] = [{"nome": city_only or "Principal", "location": f"{city_only or 'São Paulo'}, Brasil", "modelos": models}]
+    if city_only and not (filtros.get("cidades_permitidas_presencial") or []):
+        filtros["cidades_permitidas_presencial"] = [city_only]
+
+    default_sal = str(int(filtros.get("salario_minimo_clt") or 0))
+    sal_raw = _ask("Salário mínimo CLT opcional (0 = sem filtro)", default_sal)
+    sal_digits = re.sub(r"\D+", "", sal_raw)
+    filtros["salario_minimo_clt"] = int(sal_digits) if sal_digits else 0
+
+    if frentes:
+        frentes[0]["nome"] = primary_frente
+        frentes[0]["buscas_booleanas"] = target_roles
+        frentes[0]["termos_busca"] = target_roles
+    else:
+        perfil["frentes"] = [{
+            "nome": primary_frente,
+            "cv_pdf": "curriculos/CV_Principal.pdf",
+            "buscas_booleanas": target_roles,
+            "termos_busca": target_roles,
+        }]
+
+    if primary_frente != old_primary_frente:
+        for src_cfg in (perfil.get("fontes_externas") or {}).values():
+            if not isinstance(src_cfg, dict):
+                continue
+            for lk in ("termos", "queries"):
+                for qitem in src_cfg.get(lk) or []:
+                    if isinstance(qitem, dict) and str(qitem.get("frente") or "").strip() == old_primary_frente:
+                        qitem["frente"] = primary_frente
+
+    # 3) Integrações opcionais
+    gs_cfg = perfil.setdefault("google_sheets", {})
+    gs_id = _ask("Google Sheets ID (Enter para criar depois)", str(gs_cfg.get("spreadsheet_id") or ""))
+    gs_cfg["spreadsheet_id"] = gs_id
+    if gs_id and not str(gs_cfg.get("spreadsheet_url") or "").strip():
+        gs_cfg["spreadsheet_url"] = f"https://docs.google.com/spreadsheets/d/{gs_id}/edit"
+    gs_cfg["titulo_planilha"] = f"Vagas LinkedIn - {cand_name}"
+    gs_cfg["compartilhado_com"] = cand_email
+
+    gh_cfg = perfil.setdefault("github", {})
+    default_repo = str(gh_cfg.get("repo") or "")
+    gh_repo = _ask("GitHub usuario/repo para PDFs (ex.: seuusuario/curriculos)", default_repo)
+    if gh_repo:
+        gh_cfg["repo"] = gh_repo
+        if "/" in gh_repo:
+            gh_cfg["usuario"] = gh_repo.split("/", 1)[0].strip()
+
+    notif_cfg = perfil.setdefault("notificacao_email", {})
+    notif_dest = _ask("E-mail destinatário do relatório diário", cand_email)
+    notif_cfg["destinatario"] = notif_dest
+
+    # Sincroniza curriculo_base.json
+    cv_cand = cv_cfg.setdefault("candidato", {})
+    cv_cand["nome_completo"] = cand_name.upper()
+    cv_cand["prefixo_arquivo"] = common.slugify(cand_name.split()[0] if cand_name.split() else "Candidato", max_len=20)
+    cv_cand["idioma_html"] = cand_lang
+    cv_cand["linha_contato"] = f"{cand_city} • {cand_email} • {cand.get('linkedin') or 'linkedin.com/in/seu-perfil'}"
+
+    req_terms = list((cv_cfg.get("verificacao_pdf") or {}).get("termos_obrigatorios") or [])
+    if req_terms:
+        req_terms[0] = cand_name.upper()
+    else:
+        req_terms = [cand_name.upper()]
+    cv_cfg.setdefault("verificacao_pdf", {})["termos_obrigatorios"] = req_terms
+
+    mestres = cv_cfg.get("curriculos_mestres") or []
+    if mestres:
+        mestres[0]["frente"] = primary_frente
+    else:
+        cv_cfg["curriculos_mestres"] = [{
+            "slug": "CV_Principal",
+            "frente": primary_frente,
+            "subtitulo": primary_frente.upper(),
+            "resumo": "Profissional focado em resultados e melhoria contínua.",
+            "skills": " • ".join(cv_cfg.get("skills_padrao") or ["Gestão de Processos"]),
+        }]
+
+    common.atomic_write_json(common.PERFIL_PATH, perfil)
+    common.atomic_write_json(common.CURRICULO_BASE_PATH, cv_cfg)
+
+    issues, warnings = validate_configs(perfil, cv_cfg)
+    write_output(f"\nArquivos salvos:\n  - {common.PERFIL_PATH}\n  - {common.CURRICULO_BASE_PATH}")
+    if issues:
+        write_output("\nErros de validação encontrados:")
+        for item in issues:
+            write_output(f"  [ERRO] {item}")
+    else:
+        write_output("\nValidação de schema e referências cruzadas: OK!")
+    if warnings:
+        write_output("\nAvisos:")
+        for item in warnings:
+            write_output(f"  [AVISO] {item}")
+
+    write_output("\nPróximos passos:")
+    write_output("  1. Defina LINKEDIN_EMAIL e LINKEDIN_PASSWORD em .env.")
+    write_output("  2. Rode `uv run resumee doctor` para validar ferramentas e autenticação.")
+    write_output("  3. Rode `uv run resumee build-cvs` para gerar os currículos mestres em PDF.")
+    return 0 if not issues else 1
 
 
 def _copy_if_missing(src: Path, dst: Path) -> str:
@@ -391,6 +576,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Setup e validação do ecossistema resumee-template")
     parser.add_argument("--profile", default=None, help="Nome opcional do perfil em profiles/<nome>/")
     parser.add_argument("--profile-dir", default=None, help="Caminho explícito opcional para diretório do perfil")
+    parser.add_argument("--wizard", action="store_true", help="Assistente interativo guiado para configurar perfil e currículo")
     parser.add_argument("--validate", action="store_true", help="Valida configurações e ferramentas")
     parser.add_argument("--json", action="store_true", help="Saída em JSON (com --validate)")
     parser.add_argument("--install-skill", action="store_true", help="Instala a skill no diretório de skills do Antigravity")
@@ -403,6 +589,8 @@ def main() -> None:
 
     if args.install_skill:
         cmd_install_skill(args.skill_name, Path(args.dest))
+    elif args.wizard:
+        sys.exit(cmd_wizard())
     elif args.validate:
         sys.exit(cmd_validate(as_json=args.json))
     else:

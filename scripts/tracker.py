@@ -38,6 +38,17 @@ CSV_PATH = PLANILHAS_DIR / "vagas_linkedin.csv"
 HISTORICO_PATH = common.HISTORICO_PATH
 DB_PATH = common.DB_PATH
 
+POST_APPLY_STAGES: tuple[str, ...] = (
+    "Aguardando",
+    "Triagem / RH",
+    "Entrevista",
+    "Teste Técnico",
+    "Proposta",
+    "Sem Retorno",
+    "Recusa Pós-Envio",
+)
+ADVANCE_STAGES: frozenset[str] = frozenset({"Entrevista", "Teste Técnico", "Proposta"})
+
 COLUMNS = [
     "Concluído",
     "Rejeitado",
@@ -57,6 +68,7 @@ COLUMNS = [
     "Observações",
     "Motivo da Rejeição",
     "Origem",
+    "Estágio",
 ]
 
 COLUMN_WIDTHS = {
@@ -78,6 +90,7 @@ COLUMN_WIDTHS = {
     16: 36,  # Observações
     17: 38,  # Motivo da Rejeição
     18: 20,  # Origem
+    19: 20,  # Estágio
 }
 
 STATUS_FILLS = (
@@ -331,6 +344,7 @@ def normalize_row(item: dict) -> tuple[str, dict]:
         "Observações": obs_val,
         "Motivo da Rejeição": (item.get("Motivo da Rejeição") or item.get("motivo_rejeicao") or "").strip(),
         "Origem": origem_val,
+        "Estágio": (item.get("Estágio") or item.get("estagio") or "").strip(),
     }
     return job_id, row
 
@@ -606,6 +620,8 @@ def cmd_upsert(json_input: str, no_export: bool = False, auto_score: bool = Fals
                 row["Motivo da Rejeição"] = data["vagas"][job_id].get("Motivo da Rejeição", "")
             if not row.get("Origem"):
                 row["Origem"] = data["vagas"][job_id].get("Origem", "")
+            if not row.get("Estágio"):
+                row["Estágio"] = data["vagas"][job_id].get("Estágio", "")
             if not row.get("pdf_download_url") and data["vagas"][job_id].get("pdf_download_url"):
                 row["pdf_download_url"] = data["vagas"][job_id]["pdf_download_url"]
             if not row.get("pdf_release_tag") and data["vagas"][job_id].get("pdf_release_tag"):
@@ -690,6 +706,7 @@ def compute_metrics(
     by_origem: dict[str, dict[str, int]] = {}
     by_frente: dict[str, dict[str, int]] = {}
     by_week: dict[str, dict[str, Any]] = {}
+    stage_counts: dict[str, int] = {}
     reason_counts: dict[str, int] = {}
     reason_variants: dict[str, dict[str, int]] = {}
 
@@ -739,7 +756,10 @@ def compute_metrics(
             else:
                 wb["pendentes"] += 1
 
-        if st == "Rejeitado":
+        if st == "Aplicado":
+            stg = str(v.get("Estágio") or "").strip() or "Aguardando"
+            stage_counts[stg] = stage_counts.get(stg, 0) + 1
+        elif st == "Rejeitado":
             motivo_raw = re.sub(r"\s+", " ", str(v.get("Motivo da Rejeição") or "")).strip()
             if motivo_raw:
                 norm_key = common.ascii_lower(motivo_raw)
@@ -794,6 +814,14 @@ def compute_metrics(
         ch["avg_duration_ms"] = round(ch["total_duration_ms"] / r_cnt)
 
     por_semana = [by_week[k] for k in sorted(by_week.keys())]
+    por_estagio: dict[str, int] = {}
+    for stg in POST_APPLY_STAGES:
+        if stage_counts.get(stg):
+            por_estagio[stg] = stage_counts[stg]
+    for stg in sorted(k for k in stage_counts if k not in por_estagio):
+        por_estagio[stg] = stage_counts[stg]
+    avanco_count = sum(cnt for stg, cnt in por_estagio.items() if stg in ADVANCE_STAGES)
+    taxa_avanco_pct = round((avanco_count / aplicadas) * 100, 1) if aplicadas else 0.0
 
     return {
         "summary": {
@@ -805,11 +833,14 @@ def compute_metrics(
             "pendentes_manual": pendentes_manual,
             "taxa_aplicacao_pct": round((aplicadas / total) * 100, 1) if total else 0.0,
             "taxa_rejeicao_pct": round((rejeitadas / total) * 100, 1) if total else 0.0,
+            "avanco_entrevista_count": avanco_count,
+            "taxa_avanco_pct": taxa_avanco_pct,
             "compatibilidade_media": round(sum(scores) / len(scores), 1) if scores else 0.0,
         },
         "by_origem": dict(sorted(by_origem.items(), key=lambda it: (-it[1]["total"], it[0]))),
         "by_frente": dict(sorted(by_frente.items(), key=lambda it: (-it[1]["total"], it[0]))),
         "por_semana": por_semana,
+        "por_estagio": por_estagio,
         "top_rejection_reasons": top_reasons,
         "connectors_health": conn_health,
     }

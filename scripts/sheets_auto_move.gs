@@ -40,6 +40,8 @@ const COL_STATUS = 10;   // Coluna J
 const COL_MOTIVO = 17;   // Coluna Q ("Motivo da Rejeição")
 const COL_ORIGEM = 18;   // Coluna R ("Origem")
 const COL_JOB_ID = 19;   // Coluna S oculta ("Job ID")
+const COL_ESTAGIO = 20;  // Coluna T ("Estágio" pós-aplicação)
+const NUM_COLS = 20;
 const COR_VERDE = "#C8E6C9";
 const COR_TEXTO_VERDE = "#1B5E20";
 const COR_VERMELHO = "#FFCDD2";
@@ -228,12 +230,16 @@ function _moverLinha(ss, sheet, row, isConcluido, motivoRejeicao) {
   const targetSheet = ss.getSheetByName(targetTabName);
   if (!targetSheet) return;
 
-  const lastCol = Math.max(sheet.getLastColumn(), COL_ORIGEM, COL_JOB_ID);
+  const lastCol = Math.max(sheet.getLastColumn(), NUM_COLS, COL_ESTAGIO);
   const rowRange = sheet.getRange(row, 1, 1, lastCol);
 
   // Garante exclusividade entre Concluído e Rejeitado
   if (isConcluido) {
     sheet.getRange(row, COL_REJEITADO).setValue(false);
+    const estagioCell = sheet.getRange(row, COL_ESTAGIO);
+    if (!String(estagioCell.getValue() || "").trim()) {
+      estagioCell.setValue("Aguardando");
+    }
   } else {
     sheet.getRange(row, COL_CONCLUIDO).setValue(false);
     if (motivoRejeicao) {

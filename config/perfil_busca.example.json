@@ -113,6 +113,9 @@
     "disponibilidade_inicio_imediato": true,
     "disponivel_finais_de_semana": false,
     "cidades_nao_disponiveis_presencial_hibrido": [],
+    "cidades_disponiveis_hibrido": [],
+    "pretensao_salarial_clt": null,
+    "nivel_ingles": null,
     "deixar_pendente_manual": [
       "pretensao_salarial",
       "disponibilidade_viagem"
