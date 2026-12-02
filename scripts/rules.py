@@ -217,22 +217,120 @@ def matches_outside_geo(text: str, spec: dict[str, list[str]] | None) -> bool:
     return False
 
 
+_COUNTRY_SUFFIX_RE = re.compile(r"^(.*?)\s+(?:do\s+)?(?:brasil|brazil)$")
+_CORPORATE_SUFFIX_RE = re.compile(
+    r"^(.*?)\s+(?:"
+    r"sistemas\s+inteligentes|"
+    r"insurance\s+company|"
+    r"tecnologia\s+da\s+informacao|"
+    r"solucoes\s+inteligentes|"
+    r"servicos\s+corporativos|"
+    r"corporativo|corporativa|"
+    r"group|international|global"
+    r")$"
+)
+
+KNOWN_ATS_PORTALS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Gupy", ("gupy.io", "gupy")),
+    ("Pandapé", ("pandape",)),
+    ("Sólides", ("solides",)),
+    ("InfoJobs", ("infojobs",)),
+    ("Catho", ("catho",)),
+    ("Vagas.com", ("vagas.com",)),
+    ("Indeed", ("indeed",)),
+    ("Glassdoor", ("glassdoor",)),
+    ("Greenhouse", ("greenhouse.io", "greenhouse")),
+    ("Lever", ("lever.co", "lever")),
+    ("Quickin", ("quickin.io", "quickin")),
+    ("InHire", ("inhire.app", "inhire")),
+    ("Avature", ("avature.net", "avature")),
+    ("Workday", ("myworkdayjobs.com", "workday")),
+    ("RHGestor", ("rhgestor",)),
+    ("Empregare", ("empregare",)),
+    ("Jobbol", ("jobbol",)),
+    ("Compleo", ("compleo",)),
+    ("Abler", ("abler.com.br", "abler")),
+    ("Recrutei", ("recrutei.com.br", "recrutei")),
+    ("Breezy HR", ("breezy.hr",)),
+    ("Ashby", ("ashbyhq.com",)),
+    ("SmartRecruiters", ("smartrecruiters.com", "smartrecruiters")),
+    ("Workable", ("workable.com",)),
+    ("BambooHR", ("bamboohr.com", "bamboohr")),
+    ("SuccessFactors", ("successfactors",)),
+    ("Trampos", ("trampos",)),
+    ("GeekHunter", ("geekhunter",)),
+    ("Google Jobs", ("google jobs", "google.com/search")),
+    ("Adzuna", ("adzuna",)),
+    ("Jooble", ("jooble",)),
+)
+
+
+def infer_ats_from_text(text: str) -> str:
+    """Identifica ATS ou portal conhecido em texto/URL normalizado."""
+    low = norm_text(text)
+    if not low:
+        return ""
+    for canonical, patterns in KNOWN_ATS_PORTALS:
+        for pat in patterns:
+            if "." in pat or " " in pat or "/" in pat:
+                if pat in low:
+                    return canonical
+            elif re.search(rf"(?<![a-z0-9]){re.escape(pat)}(?![a-z0-9])", low):
+                return canonical
+    return ""
+
+
+def normalize_tipo_candidatura(tipo_candidatura: str, link_vaga: str = "") -> str:
+    """Padroniza variantes como Externa->Externo e substitui domínios ATS brutos pelo nome canônico."""
+    clean = str(tipo_candidatura or "").strip()
+    low = norm_text(clean)
+    if low == "easy apply":
+        return "Easy Apply"
+    if low in ("externo", "externa"):
+        ats_url = infer_ats_from_text(link_vaga)
+        return f"Externo ({ats_url})" if ats_url else "Externo"
+
+    inner = clean
+    m = re.match(r"^(?:extern[oa]|external)\s*\(([^)]+)\)\s*$", clean, flags=re.I)
+    if m:
+        inner = m.group(1).strip()
+
+    ats = infer_ats_from_text(link_vaga) or infer_ats_from_text(inner)
+    if ats:
+        return f"Externo ({ats})"
+    if not clean:
+        return "Externo"
+    if m:
+        return f"Externo ({inner})"
+    if "extern" in low:
+        return re.sub(r"^extern[oa]\b", "Externo", clean, flags=re.I)
+    return clean
+
+
 def normalize_company_name(empresa: str) -> str:
-    """Normaliza nome de empresa removendo acentos, sufixos societários e país quando não essencial."""
+    """Normaliza nome de empresa removendo acentos, sufixos societários, descritores corporativos e país."""
     emp_raw = norm_text(empresa)
     emp_raw = re.sub(r"\bs\s*/\s*a\b|\bs\.?\s*a\.?\b", " ", emp_raw)
     emp_clean = re.sub(
-        r"\b(ltda|eireli|epp|me|holding|participacoes|inc|corp|llc)\b",
+        r"\b(ltda|ltd|eireli|epp|me|holding|participacoes|inc|corp|corporation|llc|plc|gmbh)\b",
         " ",
         emp_raw,
     )
     emp = re.sub(r"[^a-z0-9]+", " ", emp_clean).strip()
-    if emp:
-        m_br = re.match(r"^(.*?)\s+(?:do\s+)?brasil$", emp)
+    while emp:
+        m_br = _COUNTRY_SUFFIX_RE.match(emp)
         if m_br:
             stem = m_br.group(1).strip()
             if len(stem) >= 4 and stem not in _PROTECTED_COUNTRY_STEMS:
                 emp = stem
+                continue
+        m_corp = _CORPORATE_SUFFIX_RE.match(emp)
+        if m_corp:
+            stem = m_corp.group(1).strip()
+            if len(stem) >= 3 and stem not in _PROTECTED_COUNTRY_STEMS:
+                emp = stem
+                continue
+        break
     if not emp:
         emp = re.sub(r"[^a-z0-9]+", " ", emp_raw).strip()
     return emp

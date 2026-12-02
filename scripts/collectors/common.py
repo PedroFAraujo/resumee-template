@@ -219,51 +219,24 @@ def _format_tipo_candidatura(portal_name: str) -> str:
     if not clean:
         return "Externo"
     low = norm_text(clean)
-    if "gupy" in low:
-        return "Externo (Gupy)"
-    if "infojobs" in low:
-        return "Externo (InfoJobs)"
-    if "catho" in low:
-        return "Externo (Catho)"
-    if "vagas.com" in low or low == "vagas":
-        return "Externo (Vagas.com)"
-    if "indeed" in low:
-        return "Externo (Indeed)"
-    if "glassdoor" in low:
-        return "Externo (Glassdoor)"
-    if "pandape" in low:
-        return "Externo (Pandapé)"
-    if "solides" in low:
-        return "Externo (Sólides)"
-    if "adzuna" in low:
-        return "Externo (Adzuna)"
-    if "jooble" in low:
-        return "Externo (Jooble)"
     if "linkedin" in low:
         return "Externo (LinkedIn)"
+    ats = rules.infer_ats_from_text(clean)
+    if ats:
+        return f"Externo ({ats})"
+    if low == "vagas":
+        return "Externo (Vagas.com)"
     return f"Externo ({clean})"
 
 
 def _infer_portal_from_url(url: str, fallback: str) -> str:
-    low = str(url or "").lower()
-    if "gupy.io" in low:
-        return "Externo (Gupy)"
-    if "infojobs" in low:
-        return "Externo (InfoJobs)"
-    if "catho" in low:
-        return "Externo (Catho)"
-    if "vagas.com" in low:
-        return "Externo (Vagas.com)"
-    if "pandape" in low:
-        return "Externo (Pandapé)"
-    if "solides" in low:
-        return "Externo (Sólides)"
-    if "indeed." in low:
-        return "Externo (Indeed)"
-    if "glassdoor." in low:
-        return "Externo (Glassdoor)"
+    url_str = str(url or "").strip()
+    low = url_str.lower()
     if "linkedin." in low:
         return "Externo (LinkedIn)"
+    ats = rules.infer_ats_from_text(url_str)
+    if ats:
+        return f"Externo ({ats})"
     return _format_tipo_candidatura(fallback)
 
 

@@ -32,7 +32,10 @@ Guia de seletores, URLs, conectores externos e fluxo otimizado para executar a r
 5. Caso contrário, reexecutar `.playwright-mcp/run_collector.js`.
 
 ## 3. Triagem Unificada + Pré-geração dos PDFs Personalizados (ANTES de Aplicar)
-1. Unir os candidatos retornados pelo coletor do LinkedIn e por `.playwright-mcp/external_jobs.json` (`data_coleta`), removendo eventuais duplicatas por `job_id` ou `empresa::cargo` (`tracker.job_fingerprint()`).
+1. Consolide os candidatos retornados pelo coletor do LinkedIn e `.playwright-mcp/external_jobs.json` (`data_coleta`), removendo duplicatas contra `vagas.db` e cross-portal (`job_id` / `empresa::cargo`), normalizando ATS (`Externo (Greenhouse)`, `Externo (InHire)` etc.) e pontuando com `feedback_rules`:
+   ```bash
+   uv run resumee triage --linkedin <lote(s).json> --external .playwright-mcp/external_jobs.json --out .playwright-mcp/triage_queue.json
+   ```
 2. Filtrar conforme `config/perfil_busca.json`:
    - Descartar se `is_pj === true` (quando PJ estiver em `tipos_contrato_excluidos`), se `contrato_excluido` não estiver vazio, se `is_temporary === true` (quando `excluir_temporario === true`), se `exige_fim_de_semana === true` (quando `excluir_finais_de_semana === true`), se `cidade_restrita_presencial === true`, ou se o cargo/escopo for similar a `cargos_excluidos` / `excluir_senioridades` / `cargos_excluidos_condicionais`.
    - Checar `alerta_triagem` e `link_status` nas vagas externas (quando `alerta_triagem` apontar descrição ausente, empresa rejeitada anteriormente ou bairro evitado, validar no link antes de aprovar).

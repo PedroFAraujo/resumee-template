@@ -12,6 +12,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 try:
@@ -186,7 +187,7 @@ def extract_job_id(url: str, fallback_company: str = "", fallback_title: str = "
             if mgl:
                 return f"glassdoor_{mgl.group(1)}"
 
-        if "pandape.infojobs.com.br" in low:
+        if "pandape." in low:
             mp = re.search(r"/detail/(\d+)", low)
             if mp:
                 return f"pandape_{mp.group(1)}"
@@ -270,40 +271,17 @@ def infer_origem(tipo_candidatura: str, link_vaga: str = "", observacoes: str = 
 
     if "easy apply" in tipo.lower() or "linkedin.com" in link or "via linkedin" in joined:
         return "LinkedIn"
-    if "gupy" in joined:
-        return "Gupy"
-    if "pandape" in joined or "pandapé" in joined:
-        return "Pandapé"
-    if "solides" in joined or "sólides" in joined:
-        return "Sólides"
-    if "indeed" in joined:
-        return "Indeed"
-    if "glassdoor" in joined:
-        return "Glassdoor"
-    if "vagas.com" in joined:
-        return "Vagas.com"
-    if "catho" in joined:
-        return "Catho"
-    if "infojobs" in joined:
-        return "InfoJobs"
-    if "trampos" in joined:
-        return "Trampos"
-    if "geekhunter" in joined:
-        return "GeekHunter"
-    if "google jobs" in joined or "google.com/search" in link:
-        return "Google Jobs"
-    if "adzuna" in joined:
-        return "Adzuna"
-    if "jooble" in joined:
-        return "Jooble"
+    ats = rules.infer_ats_from_text(joined)
+    if ats:
+        return ats
 
-    m = re.search(r"externo\s*\(([^)]+)\)", tipo, flags=re.I)
+    m = re.search(r"extern[oa]\s*\(([^)]+)\)", tipo, flags=re.I)
     if m:
         inner = m.group(1).strip()
         if "." in inner or "site da empresa" in inner.lower():
             return inner
         return inner.title() if inner.islower() else inner
-    if tipo.lower() == "externo":
+    if tipo.lower() in ("externo", "externa"):
         return "LinkedIn (Externo)"
     return "Site da Empresa" if link else "Não informado"
 
@@ -323,7 +301,8 @@ def normalize_row(item: dict) -> tuple[str, dict]:
     rejeitado_raw = item.get("Rejeitado") if "Rejeitado" in item else item.get("rejeitado")
     concluido_val = bool(concluido_raw) if concluido_raw is not None else (status_val == "Aplicado")
     rejeitado_val = bool(rejeitado_raw) if rejeitado_raw is not None else (status_val == "Rejeitado")
-    tipo_cand = (item.get("Tipo de Candidatura") or item.get("tipo_candidatura") or "").strip()
+    tipo_cand_raw = (item.get("Tipo de Candidatura") or item.get("tipo_candidatura") or "").strip()
+    tipo_cand = rules.normalize_tipo_candidatura(tipo_cand_raw, link_vaga) if (tipo_cand_raw or link_vaga) else ""
     obs_val = (item.get("Observações") or item.get("observacoes") or "").strip()
     origem_val = (item.get("Origem") or item.get("origem") or "").strip() or infer_origem(tipo_cand, link_vaga, obs_val)
 
@@ -710,6 +689,7 @@ def compute_metrics(
     scores: list[float] = []
     by_origem: dict[str, dict[str, int]] = {}
     by_frente: dict[str, dict[str, int]] = {}
+    by_week: dict[str, dict[str, Any]] = {}
     reason_counts: dict[str, int] = {}
     reason_variants: dict[str, dict[str, int]] = {}
 
@@ -735,6 +715,29 @@ def compute_metrics(
                 b["rejeitadas"] += 1
             else:
                 b["pendentes"] += 1
+
+        d_job = parse_date_any(str(v.get("Data") or ""))
+        if d_job is not None:
+            week_start = d_job - dt.timedelta(days=d_job.weekday())
+            wk_key = week_start.isoformat()
+            wb = by_week.setdefault(
+                wk_key,
+                {
+                    "semana": f"Sem {week_start.strftime('%d/%m')}",
+                    "inicio": wk_key,
+                    "total": 0,
+                    "aplicadas": 0,
+                    "rejeitadas": 0,
+                    "pendentes": 0,
+                },
+            )
+            wb["total"] += 1
+            if st == "Aplicado":
+                wb["aplicadas"] += 1
+            elif st == "Rejeitado":
+                wb["rejeitadas"] += 1
+            else:
+                wb["pendentes"] += 1
 
         if st == "Rejeitado":
             motivo_raw = re.sub(r"\s+", " ", str(v.get("Motivo da Rejeição") or "")).strip()
@@ -790,6 +793,8 @@ def compute_metrics(
         r_cnt = max(1, ch["runs"])
         ch["avg_duration_ms"] = round(ch["total_duration_ms"] / r_cnt)
 
+    por_semana = [by_week[k] for k in sorted(by_week.keys())]
+
     return {
         "summary": {
             "total": total,
@@ -804,6 +809,7 @@ def compute_metrics(
         },
         "by_origem": dict(sorted(by_origem.items(), key=lambda it: (-it[1]["total"], it[0]))),
         "by_frente": dict(sorted(by_frente.items(), key=lambda it: (-it[1]["total"], it[0]))),
+        "por_semana": por_semana,
         "top_rejection_reasons": top_reasons,
         "connectors_health": conn_health,
     }

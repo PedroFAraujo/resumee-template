@@ -207,6 +207,41 @@ def merge_score_observation(existing_obs: str, obs_fragment: str) -> str:
     return f"{cleaned} {frag}".strip()
 
 
+def _select_best_frente(
+    title_norm: str,
+    desc_norm: str,
+    frentes: list[dict[str, Any]],
+    explicit_frente: str = "",
+) -> tuple[str, int, int]:
+    """Seleciona a única frente mais aderente para pontuar sem inflação cross-frente."""
+    explicit_norm = rules.norm_text(explicit_frente)
+    best_name = ""
+    best_title_hits = 0
+    best_desc_hits = 0
+    best_rank = (-1, -1, -1)
+
+    for f in frentes:
+        if not isinstance(f, dict):
+            continue
+        t_hits = 0
+        d_hits = 0
+        for kw in _frente_keywords(f):
+            if re.search(rf"\b{re.escape(kw)}", title_norm):
+                t_hits += 1
+            elif re.search(rf"\b{re.escape(kw)}", desc_norm):
+                d_hits += 1
+        f_name = str(f.get("nome") or "")
+        tie_explicit = 1 if (explicit_norm and explicit_norm == rules.norm_text(f_name)) else 0
+        rank = (t_hits, d_hits, tie_explicit)
+        if (t_hits > 0 or d_hits > 0) and rank > best_rank:
+            best_rank = rank
+            best_name = f_name
+            best_title_hits = t_hits
+            best_desc_hits = d_hits
+
+    return best_name, best_title_hits, best_desc_hits
+
+
 def score_job(
     job: dict[str, Any],
     perfil: dict[str, Any] | None = None,
@@ -222,49 +257,48 @@ def score_job(
     empresa = str(job.get("Nome da Empresa") or job.get("empresa") or "")
     desc = str(job.get("Descrição Resumida") or job.get("descricao") or "")
     loc = str(job.get("Localidade / Modelo") or job.get("localidade_modelo") or "")
+    explicit_frente = str(job.get("Frente") or job.get("frente") or "")
 
     title_norm = rules.norm_text(cargo)
     desc_norm = rules.norm_text(desc)
     full_norm = f"{title_norm} {desc_norm}".strip()
     loc_norm = rules.norm_text(loc)
 
-    score = 45
+    positive_score = 40
     filtros = (perfil or {}).get("filtros_linkedin", {})
     frentes = (perfil or {}).get("frentes") or []
 
-    matched_title_kws = 0
-    matched_desc_kws = 0
-    for f in frentes:
-        for kw in _frente_keywords(f):
-            if re.search(rf"\b{re.escape(kw)}", title_norm):
-                matched_title_kws += 1
-            elif re.search(rf"\b{re.escape(kw)}", desc_norm):
-                matched_desc_kws += 1
+    _best_frente, best_title_hits, best_desc_hits = _select_best_frente(
+        title_norm,
+        desc_norm,
+        frentes,
+        explicit_frente=explicit_frente,
+    )
+    positive_score += min(22, best_title_hits * 11)
+    positive_score += min(8, best_desc_hits * 3)
 
-    score += min(28, matched_title_kws * 12)
-    score += min(12, matched_desc_kws * 4)
-
+    title_bonus = 0
     for raw_b in filtros.get("palavras_bonus_titulo") or []:
         b_kw = rules.norm_text(str(raw_b))
         if b_kw and b_kw in title_norm:
-            score += 8
-    for raw_p in filtros.get("palavras_penalidade_titulo") or []:
-        p_kw = rules.norm_text(str(raw_p))
-        if p_kw and (re.search(rf"(?<!\w){re.escape(p_kw)}(?!\w)", title_norm) if len(p_kw) <= 4 else (p_kw in title_norm)):
-            score -= 12
+            title_bonus += 5
+    positive_score += min(10, title_bonus)
+
+    desc_bonus = 0
     for raw_bd in filtros.get("palavras_bonus_descricao") or []:
         bd_kw = rules.norm_text(str(raw_bd))
         if bd_kw and (bd_kw in desc_norm or bd_kw in title_norm):
-            score += 5
+            desc_bonus += 4
+    positive_score += min(8, desc_bonus)
 
     nivel = rules.norm_text(str(filtros.get("nivel") or ""))
     if nivel and re.search(rf"\b{re.escape(nivel)}\b", title_norm):
-        score += 10
+        positive_score += 5
 
     if "remoto" in loc_norm or "hibrido" in loc_norm:
-        score += 7
+        positive_score += 4
     if len(desc) >= 120:
-        score += 6
+        positive_score += 3
 
     matched_skills: list[str] = []
     missing_skills: list[str] = []
@@ -286,12 +320,28 @@ def score_job(
                 elif gap_label not in matched_skills:
                     matched_skills.append(gap_label)
 
-    score += min(12, len(matched_skills) * 3)
-    score -= min(10, len(missing_skills) * 4)
+    positive_score += min(9, len(matched_skills) * 3)
+    # Limita o subtotal positivo em 100 antes das penalidades para não mascarar gaps eliminatórios
+    score = min(100, positive_score)
 
     is_desc_missing = desc_missing if desc_missing is not None else (bool(full_norm) and len(desc.strip()) < 40 and desc_missing is not None)
     penalties: list[str] = []
     alertas: list[str] = []
+
+    raw_title_pen = 0
+    for raw_p in filtros.get("palavras_penalidade_titulo") or []:
+        p_kw = rules.norm_text(str(raw_p))
+        if p_kw and (re.search(rf"(?<!\w){re.escape(p_kw)}(?!\w)", title_norm) if len(p_kw) <= 4 else (p_kw in title_norm)):
+            raw_title_pen += 12
+    title_pen = min(24, raw_title_pen)
+    if title_pen > 0:
+        score -= title_pen
+        penalties.append(f"titulo_penalidade(-{title_pen})")
+
+    gap_penalty = min(40, len(missing_skills) * 12)
+    if gap_penalty > 0:
+        score -= gap_penalty
+        penalties.append(f"gaps_obrigatorios(-{gap_penalty})")
 
     if is_desc_missing:
         score -= 18

@@ -9,23 +9,37 @@ async (page) => {
     'jobbol', 'catho', 'infojobs', 'vagas com', 'vagas.com', 'robert half', 'hays', 'randstad', 'adecco',
     'gi group', 'manpower', 'manpowergroup', 'luandre', 'metarh', 'page personnel', 'michael page', 'kforce', 'consultoria de rh',
   ]);
-  const jobFingerprint = (company, title) => {
-    const PROTECTED_COUNTRY_STEMS = new Set(['banco', 'grupo', 'rede', 'casa', 'loja', 'lojas', 'correios', 'brasil']);
+  const PROTECTED_COUNTRY_STEMS = new Set(['banco', 'grupo', 'rede', 'casa', 'loja', 'lojas', 'correios', 'brasil']);
+  const normalizeCompanyName = (company) => {
     const empRaw = norm(company).replace(/\bs\s*\/\s*a\b|\bs\.?\s*a\.?\b/g, ' ');
-    const empClean = empRaw.replace(/\b(ltda|eireli|epp|me|holding|participacoes|inc|corp|llc)\b/g, ' ');
+    const empClean = empRaw.replace(/\b(ltda|ltd|eireli|epp|me|holding|participacoes|inc|corp|corporation|llc|plc|gmbh)\b/g, ' ');
     let emp = empClean.replace(/[^a-z0-9]+/g, ' ').trim();
-    if (emp) {
-      const mBr = emp.match(/^(.*?)\s+(?:do\s+)?brasil$/);
+    while (emp) {
+      const mBr = emp.match(/^(.*?)\s+(?:do\s+)?(?:brasil|brazil)$/);
       if (mBr) {
         const stem = mBr[1].trim();
         if (stem.length >= 4 && !PROTECTED_COUNTRY_STEMS.has(stem)) {
           emp = stem;
+          continue;
         }
       }
+      const mCorp = emp.match(/^(.*?)\s+(?:sistemas\s+inteligentes|insurance\s+company|tecnologia\s+da\s+informacao|solucoes\s+inteligentes|servicos\s+corporativos|corporativo|corporativa|group|international|global)$/);
+      if (mCorp) {
+        const stem = mCorp[1].trim();
+        if (stem.length >= 3 && !PROTECTED_COUNTRY_STEMS.has(stem)) {
+          emp = stem;
+          continue;
+        }
+      }
+      break;
     }
     if (!emp) {
       emp = empRaw.replace(/[^a-z0-9]+/g, ' ').trim();
     }
+    return emp;
+  };
+  const jobFingerprint = (company, title) => {
+    const emp = normalizeCompanyName(company);
     if (!emp || GENERIC_COMPANIES.has(emp)) return '';
 
     const UF_ALT = 'ac|al|ap|am|ba|ce|df|es|go|ma|mt|ms|mg|pa|pb|pr|pe|pi|rj|rn|rs|ro|rr|sc|sp|se|to';

@@ -21,6 +21,7 @@ COMMAND_MAP: dict[str, tuple[str, list[str], str]] = {
     "build-cvs": ("generate_cvs", [], "Gera currículos mestres (MD, DOCX e PDF 1 página)"),
     "prepare": ("prepare_collector", [], "Gera scripts JS de coleta e Easy Apply para Playwright MCP"),
     "collect-external": ("collect_external_jobs", [], "Executa coletores externos multi-fontes"),
+    "triage": ("triage", [], "Consolida lotes LinkedIn + externos, deduplica cross-portal e pontua vagas"),
     "tracker": ("tracker", [], "Gerencia histórico local, XLSX e CSV"),
     "tailor": ("tailor_cvs", [], "Gera PDFs personalizados por vaga"),
     "upload-pdfs": ("upload_pdfs_release", [], "Publica PDFs novos no GitHub Releases"),

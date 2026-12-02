@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import subprocess
@@ -356,17 +357,23 @@ def _build_metrics_charts(
     origem_bounds: tuple[int, int],
     frente_bounds: tuple[int, int],
     reasons_bounds: tuple[int, int],
+    timeline_bounds: tuple[int, int] | None = None,
     has_origem: bool,
     has_frente: bool,
     has_reasons: bool,
-) -> list[dict]:
-    """Gera especificações addChart nativas para os gráficos do dashboard, pulando tabelas vazias."""
+    has_timeline: bool = False,
+) -> tuple[list[dict], int]:
+    """Gera especificações addChart nativas com ancoragem dinâmica livre de colisões."""
     charts: list[dict] = []
+    data_row_px = 24
+    bottom_row = 6
 
     def _src(r0: int, r1: int, c0: int, c1: int) -> dict:
         return {"sourceRange": {"sources": [{"sheetId": sid, "startRowIndex": r0, "endRowIndex": r1, "startColumnIndex": c0, "endColumnIndex": c1}]}}
 
     def _pos(row_idx: int, col_idx: int, width: int, height: int) -> dict:
+        nonlocal bottom_row
+        bottom_row = max(bottom_row, row_idx + math.ceil(height / data_row_px))
         return {
             "overlayPosition": {
                 "anchorCell": {"sheetId": sid, "rowIndex": row_idx, "columnIndex": col_idx},
@@ -376,6 +383,10 @@ def _build_metrics_charts(
                 "heightPixels": height,
             }
         }
+
+    row0_anchor = 6
+    row0_height = 260
+    has_row0 = (total > 0) or has_frente
 
     # 1) Rosca (Donut — PIE com pieHole=0.55): Distribuição de Status
     if total > 0:
@@ -393,7 +404,7 @@ def _build_metrics_charts(
                             "series": _src(st_data_start, st_end, 1, 2),
                         },
                     },
-                    "position": _pos(6, 7, 425, 260),
+                    "position": _pos(row0_anchor, 7, 425, row0_height),
                 }
             }
         })
@@ -423,14 +434,22 @@ def _build_metrics_charts(
                             ],
                         },
                     },
-                    "position": _pos(6, 11, 425, 260),
+                    "position": _pos(row0_anchor, 11, 425, row0_height),
                 }
             }
         })
 
+    row1_anchor = (row0_anchor + math.ceil(row0_height / data_row_px) + 2) if has_row0 else row0_anchor
+    orig_cnt = max(1, origem_bounds[1] - origem_bounds[0] - 1)
+    rs_cnt = max(1, reasons_bounds[1] - reasons_bounds[0] - 1)
+    orig_height = max(280, min(460, 110 + orig_cnt * data_row_px))
+    reasons_height = max(280, min(460, 110 + rs_cnt * data_row_px))
+    row1_heights: list[int] = []
+
     # 3) Barras Empilhadas (BAR stacked): Funil por Origem
     if has_origem:
         or_hdr, or_end = origem_bounds
+        row1_heights.append(orig_height)
         charts.append({
             "addChart": {
                 "chart": {
@@ -453,7 +472,7 @@ def _build_metrics_charts(
                             ],
                         },
                     },
-                    "position": _pos(19, 7, 425, 280),
+                    "position": _pos(row1_anchor, 7, 425, orig_height),
                 }
             }
         })
@@ -461,6 +480,7 @@ def _build_metrics_charts(
     # 4) Barras Horizontais (BAR): Top Motivos de Rejeição
     if has_reasons:
         rs_hdr, rs_end = reasons_bounds
+        row1_heights.append(reasons_height)
         charts.append({
             "addChart": {
                 "chart": {
@@ -481,12 +501,44 @@ def _build_metrics_charts(
                             ],
                         },
                     },
-                    "position": _pos(19, 11, 425, 280),
+                    "position": _pos(row1_anchor, 11, 425, reasons_height),
                 }
             }
         })
 
-    return charts
+    row2_anchor = (row1_anchor + math.ceil(max(row1_heights) / data_row_px) + 2) if row1_heights else row1_anchor
+
+    # 5) Evolução Semanal (COLUMN empilhada): Série Temporal
+    if has_timeline and timeline_bounds is not None:
+        tl_hdr, tl_end = timeline_bounds
+        charts.append({
+            "addChart": {
+                "chart": {
+                    "spec": {
+                        "title": "Evolução Semanal",
+                        "basicChart": {
+                            "chartType": "COLUMN",
+                            "legendPosition": "BOTTOM_LEGEND",
+                            "stackedType": "STACKED",
+                            "headerCount": 1,
+                            "axis": [
+                                {"position": "BOTTOM_AXIS", "title": "Semana"},
+                                {"position": "LEFT_AXIS", "title": "Vagas"},
+                            ],
+                            "domains": [{"domain": _src(tl_hdr, tl_end, 0, 1)}],
+                            "series": [
+                                {"series": _src(tl_hdr, tl_end, 2, 3), "targetAxis": "LEFT_AXIS", "color": _hex_to_rgb("16A34A")},
+                                {"series": _src(tl_hdr, tl_end, 3, 4), "targetAxis": "LEFT_AXIS", "color": _hex_to_rgb("DC2626")},
+                                {"series": _src(tl_hdr, tl_end, 4, 5), "targetAxis": "LEFT_AXIS", "color": _hex_to_rgb("D97706")},
+                            ],
+                        },
+                    },
+                    "position": _pos(row2_anchor, 7, 865, 280),
+                }
+            }
+        })
+
+    return charts, bottom_row
 
 
 def _build_metrics_dashboard_requests(
@@ -506,7 +558,9 @@ def _build_metrics_dashboard_requests(
     summary: dict[str, Any] = metrics.get("summary") or {}
     by_origem: dict[str, dict[str, Any]] = metrics.get("by_origem") or {}
     by_frente: dict[str, dict[str, Any]] = metrics.get("by_frente") or {}
+    por_semana: list[dict[str, Any]] = metrics.get("por_semana") or []
     top_reasons: list[dict[str, Any]] = metrics.get("top_rejection_reasons") or []
+    connectors_health: dict[str, dict[str, Any]] = metrics.get("connectors_health") or {}
 
     total = int(summary.get("total") or 0)
     aplicadas = int(summary.get("aplicadas") or 0)
@@ -660,7 +714,60 @@ def _build_metrics_dashboard_requests(
         records=status_records,
     )
 
-    target_rows = max(len(rows_out) + 2, 38)
+    weeks_tail = por_semana[-12:]
+    timeline_records = [
+        [
+            _cell_str(str(w.get("semana") or w.get("inicio") or ""), bold=True, valign="MIDDLE"),
+            _cell_num(int(w.get("total") or 0)),
+            _cell_num(int(w.get("aplicadas") or 0), fg_hex="15803D"),
+            _cell_num(int(w.get("rejeitadas") or 0), fg_hex="B91C1C"),
+            _cell_num(int(w.get("pendentes") or 0), fg_hex="B45309"),
+        ]
+        for w in weeks_tail
+    ]
+    timeline_bounds = _metrics_table_spec(
+        rows_out,
+        merges,
+        borders,
+        section_title="Evolução Semanal",
+        headers=["Semana", "Total", "Aplicadas", "Rejeitadas", "Pendentes"],
+        records=timeline_records,
+    )
+
+    conn_records = [
+        [
+            _cell_str(str(src), bold=True, valign="MIDDLE"),
+            _cell_num(int(ch.get("runs") or 0)),
+            _cell_num(int(ch.get("ok") or 0), fg_hex="15803D"),
+            _cell_num(int(ch.get("partial") or 0) + int(ch.get("error") or 0), fg_hex="B91C1C"),
+            _cell_num(int(ch.get("total_raw") or 0)),
+            _cell_num(int(ch.get("avg_duration_ms") or 0)),
+        ]
+        for src, ch in sorted(connectors_health.items(), key=lambda it: it[0])
+    ]
+    _metrics_table_spec(
+        rows_out,
+        merges,
+        borders,
+        section_title="Saúde dos Conectores",
+        headers=["Conector", "Execuções", "OK", "Parcial/Erro", "Brutas", "Média (ms)"],
+        records=conn_records,
+    )
+
+    chart_reqs, charts_bottom_row = _build_metrics_charts(
+        sid,
+        total=total,
+        status_bounds=status_bounds,
+        origem_bounds=origem_bounds,
+        frente_bounds=frente_bounds,
+        reasons_bounds=reasons_bounds,
+        timeline_bounds=timeline_bounds,
+        has_origem=bool(by_origem),
+        has_frente=bool(by_frente),
+        has_reasons=bool(top_reasons),
+        has_timeline=bool(weeks_tail),
+    )
+    target_rows = max(len(rows_out) + 2, charts_bottom_row + 2, 38)
     requests.append({
         "updateSheetProperties": {
             "properties": {
@@ -741,19 +848,7 @@ def _build_metrics_dashboard_requests(
     })
 
     # 4) Gráficos nativos à direita (H+)
-    requests.extend(
-        _build_metrics_charts(
-            sid,
-            total=total,
-            status_bounds=status_bounds,
-            origem_bounds=origem_bounds,
-            frente_bounds=frente_bounds,
-            reasons_bounds=reasons_bounds,
-            has_origem=bool(by_origem),
-            has_frente=bool(by_frente),
-            has_reasons=bool(top_reasons),
-        )
-    )
+    requests.extend(chart_reqs)
     return requests
 
 

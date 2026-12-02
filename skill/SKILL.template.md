@@ -26,7 +26,8 @@ Execute a rotina otimizada de busca multi-fontes e candidatura seguindo [linkedi
    - Se `stats.cardsSeen === 0` (fallback de DOM), busque manualmente pelas URLs das buscas via `browser_navigate` + `browser_snapshot`.
 
 3. **Triagem unificada e filtros obrigatórios**:
-   - Unifique as vagas retornadas pelo LinkedIn e por `{{PROJECT_DIR}}/.playwright-mcp/external_jobs.json`, deduplicando por `job_id` e por `empresa::cargo` (`tracker.job_fingerprint()`).
+   - Consolide os lotes retornados pelo LinkedIn e `{{PROJECT_DIR}}/.playwright-mcp/external_jobs.json` em um único comando para deduplicação cross-portal (`job_id` e `tracker.job_fingerprint()`), normalização de ATS e scoring explicável:
+     `uv run resumee triage --linkedin <lote(s).json> --external {{PROJECT_DIR}}/.playwright-mcp/external_jobs.json --out {{PROJECT_DIR}}/.playwright-mcp/triage_queue.json`
    - Respeite todos os filtros de `filtros_linkedin` (`compatibilidade_minima_easy_apply`, `restricao_setor`, `cargos_excluidos`, `excluir_senioridades`, `excluir_temporario`, `excluir_exclusiva_pcd`, `cargos_excluidos_condicionais`, `tipos_contrato_excluidos`, `excluir_finais_de_semana`) e `respostas_padrao.cidades_nao_disponiveis_presencial_hibrido` / `regioes_evitar_presencial`.
    - Avalie `alerta_triagem` e `link_status` nas vagas externas e consulte sempre `{{PROJECT_DIR}}/config/rejeicoes_feedback.json` para **evitar/descartar vagas similares** às rejeitadas anteriormente pelo candidato.
    - Grave sempre `Data` = `data_coleta` (data da coleta de hoje `YYYY-MM-DD`, nunca `data_publicacao`), preserve `Tipo de Candidatura` (`Easy Apply`, `Externo (Gupy)`, `Externo (Pandapé)`, `Externo (Sólides)`, `Externo (Indeed)`, `Externo (Glassdoor)`, `Externo (Vagas.com)`, `Externo (Catho)` etc.) e garanta o campo `Origem` (Coluna R da planilha).
