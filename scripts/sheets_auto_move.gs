@@ -38,7 +38,6 @@ const COL_EMPRESA = 5;   // Coluna E
 const COL_CARGO = 6;     // Coluna F
 const COL_STATUS = 10;   // Coluna J
 const COL_MOTIVO = 17;   // Coluna Q ("Motivo da Rejeição")
-const COL_ORIGEM = 18;   // Coluna R ("Origem")
 const COL_JOB_ID = 19;   // Coluna S oculta ("Job ID")
 const COL_ESTAGIO = 20;  // Coluna T ("Estágio" pós-aplicação)
 const NUM_COLS = 20;

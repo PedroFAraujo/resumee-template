@@ -874,7 +874,7 @@ class TestSyncAndReport(unittest.TestCase):
 
         # Contrato do Apps Script sheets_auto_move.gs
         gs_src = (SCRIPTS_DIR / "sheets_auto_move.gs").read_text(encoding="utf-8")
-        for marker in ("COL_ORIGEM = 18", "LockService.getDocumentLock()", "_isLinhaVazia", "_encontrarLinhaVaga"):
+        for marker in ("COL_JOB_ID = 19", "LockService.getDocumentLock()", "_isLinhaVazia", "_encontrarLinhaVaga"):
             self.assertIn(marker, gs_src)
 
 
