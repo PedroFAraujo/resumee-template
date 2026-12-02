@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import unicodedata
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -21,9 +22,99 @@ from .filters import (
 )
 
 
+_BR_SERPAPI_REGIONS: dict[str, str] = {
+    "ac": "State of Acre",
+    "acre": "State of Acre",
+    "al": "State of Alagoas",
+    "alagoas": "State of Alagoas",
+    "ap": "State of Amapa",
+    "amapa": "State of Amapa",
+    "am": "State of Amazonas",
+    "amazonas": "State of Amazonas",
+    "ba": "State of Bahia",
+    "bahia": "State of Bahia",
+    "ce": "State of Ceara",
+    "ceara": "State of Ceara",
+    "df": "Federal District",
+    "distrito federal": "Federal District",
+    "es": "State of Espirito Santo",
+    "espirito santo": "State of Espirito Santo",
+    "go": "State of Goias",
+    "goias": "State of Goias",
+    "ma": "State of Maranhao",
+    "maranhao": "State of Maranhao",
+    "mt": "State of Mato Grosso",
+    "mato grosso": "State of Mato Grosso",
+    "ms": "State of Mato Grosso do Sul",
+    "mato grosso do sul": "State of Mato Grosso do Sul",
+    "mg": "State of Minas Gerais",
+    "minas gerais": "State of Minas Gerais",
+    "pa": "State of Para",
+    "para": "State of Para",
+    "pb": "State of Paraiba",
+    "paraiba": "State of Paraiba",
+    "pr": "State of Parana",
+    "parana": "State of Parana",
+    "pe": "State of Pernambuco",
+    "pernambuco": "State of Pernambuco",
+    "pi": "State of Piaui",
+    "piaui": "State of Piaui",
+    "rj": "State of Rio de Janeiro",
+    "rio de janeiro": "State of Rio de Janeiro",
+    "rn": "State of Rio Grande do Norte",
+    "rio grande do norte": "State of Rio Grande do Norte",
+    "rs": "State of Rio Grande do Sul",
+    "rio grande do sul": "State of Rio Grande do Sul",
+    "ro": "State of Rondonia",
+    "rondonia": "State of Rondonia",
+    "rr": "State of Roraima",
+    "roraima": "State of Roraima",
+    "sc": "State of Santa Catarina",
+    "santa catarina": "State of Santa Catarina",
+    "sp": "State of Sao Paulo",
+    "sao paulo": "State of Sao Paulo",
+    "se": "State of Sergipe",
+    "sergipe": "State of Sergipe",
+    "to": "State of Tocantins",
+    "tocantins": "State of Tocantins",
+}
+
+
+def _strip_accents(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", str(text or ""))
+    return nfkd.encode("ascii", "ignore").decode("ascii").strip()
+
+
 def _normalize_serpapi_location(raw: str) -> str:
     cleaned = re.sub(r"\s*[–—]\s*", ", ", str(raw or "").strip())
-    return re.sub(r"\s*,\s*", ", ", cleaned).strip(" ,")
+    cleaned = re.sub(r"\s*,\s*", ", ", cleaned).strip(" ,")
+    if not cleaned:
+        return ""
+    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    if len(parts) == 1:
+        return "Brazil" if common.norm_text(parts[0]) in ("brasil", "brazil") else parts[0]
+    if len(parts) == 2:
+        city_raw, second_raw = parts
+        second_norm = common.norm_text(second_raw)
+        if second_norm in ("brasil", "brazil"):
+            return f"{_strip_accents(city_raw)}, Brazil"
+        if second_norm in _BR_SERPAPI_REGIONS:
+            return f"{_strip_accents(city_raw)}, {_BR_SERPAPI_REGIONS[second_norm]}, Brazil"
+        return ", ".join(parts)
+
+    country_norm = common.norm_text(parts[-1])
+    if country_norm in ("brasil", "brazil"):
+        city = _strip_accents(parts[0])
+        region_raw = parts[1]
+        region_norm = common.norm_text(region_raw)
+        if region_norm.startswith("state of ") or region_norm == "federal district":
+            region = _strip_accents(region_raw)
+        elif region_norm in _BR_SERPAPI_REGIONS:
+            region = _BR_SERPAPI_REGIONS[region_norm]
+        else:
+            region = f"State of {_strip_accents(region_raw)}"
+        return f"{city}, {region}, Brazil"
+    return ", ".join(parts)
 
 
 def _resolve_serpapi_location(cfg: dict, perfil: dict) -> str:
@@ -68,7 +159,7 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
     loc_cfg = _resolve_serpapi_location(cfg, perfil)
     hl = str(cfg.get("hl") or common.default_language_code(perfil)).strip()
     gl = str(cfg.get("gl") or "br").strip().lower()
-    country_remote = common.default_country(perfil)
+    country_remote = _normalize_serpapi_location(common.default_country(perfil))
     allowed_cities = _get_allowed_cities(perfil)
     allowed_neighborhoods = _get_allowed_neighborhoods(perfil)
     restricted_regions = _get_restricted_regions(perfil)
@@ -101,8 +192,12 @@ def collect_serpapi(perfil: dict, hours: int, stats: dict) -> list[dict[str, Any
             try:
                 payload = json.loads(common._fetch_text(f"https://serpapi.com/search.json?{params}", timeout=20))
                 if payload.get("error"):
+                    err_text = str(payload["error"])
+                    err_lower = err_text.lower()
+                    if "hasn't returned any results" in err_lower or "hasn’t returned any results" in err_lower:
+                        continue
                     errors.append(
-                        f"{q_str} ({loc_param}): {common.project_common.redact_secrets(str(payload['error']), [api_key])}"
+                        f"{q_str} ({loc_param}): {common.project_common.redact_secrets(err_text, [api_key])}"
                     )
                     continue
                 for job in payload.get("jobs_results", []) or []:

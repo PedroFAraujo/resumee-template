@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from typing import Any
+import urllib.error
 from urllib.parse import quote
 
 from . import common
@@ -96,6 +97,11 @@ def collect_gupy_portal(perfil: dict, hours: int, stats: dict) -> list[dict[str,
                     api_body = common._fetch_text(api_url, timeout=18, headers={"Accept": "application/json"})
                     fetched_pages += 1
                     payload = json.loads(api_body)
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 404 and offset > 0:
+                        break
+                    q_errors.append(f"{api_url}: {common.project_common.redact_secrets(str(exc))}")
+                    break
                 except Exception as exc:
                     q_errors.append(f"{api_url}: {common.project_common.redact_secrets(str(exc))}")
                     break

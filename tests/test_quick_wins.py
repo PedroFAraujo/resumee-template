@@ -11,6 +11,7 @@ import sys
 import tempfile
 import types
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from collectors import apis  # noqa: E402
+from collectors import gupy  # noqa: E402
 from collectors import jobspy_sites  # noqa: E402
 from collectors import liveness  # noqa: E402
 import generate_cvs  # noqa: E402
@@ -45,10 +47,131 @@ class TestCollectorsQuickWins(unittest.TestCase):
             },
         }
         loc = apis._resolve_serpapi_location({}, perfil)
-        self.assertEqual(loc, "Campinas, São Paulo, Brasil")
+        self.assertEqual(loc, "Campinas, State of Sao Paulo, Brazil")
 
         perfil_sem_loc = {"candidato": {"cidade": "Santo André – SP"}, "filtros_linkedin": {"localidades": []}}
-        self.assertEqual(apis._resolve_serpapi_location({}, perfil_sem_loc), "Santo André, SP")
+        self.assertEqual(
+            apis._resolve_serpapi_location({}, perfil_sem_loc),
+            "Santo Andre, State of Sao Paulo, Brazil",
+        )
+
+        self.assertEqual(
+            apis._normalize_serpapi_location("São Paulo, São Paulo, Brasil"),
+            "Sao Paulo, State of Sao Paulo, Brazil",
+        )
+        self.assertEqual(
+            apis._normalize_serpapi_location("Brasília, Distrito Federal, Brasil"),
+            "Brasilia, Federal District, Brazil",
+        )
+        self.assertEqual(
+            apis._normalize_serpapi_location("Belo Horizonte, Minas Gerais, Brasil"),
+            "Belo Horizonte, State of Minas Gerais, Brazil",
+        )
+        self.assertEqual(
+            apis._normalize_serpapi_location("Sao Paulo, State of Sao Paulo, Brazil"),
+            "Sao Paulo, State of Sao Paulo, Brazil",
+        )
+        self.assertEqual(apis._normalize_serpapi_location("Brasil"), "Brazil")
+        self.assertEqual(
+            apis._normalize_serpapi_location("Austin, Texas, United States"),
+            "Austin, Texas, United States",
+        )
+
+    def test_gupy_portal_pagination_404_treated_as_end_of_results(self) -> None:
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        p1_jobs = [
+            {
+                "id": 1000 + i,
+                "name": f"Analista de Sistemas {i}",
+                "type": "vacancy_type_effective",
+                "publishedDate": now_iso,
+                "city": "São Paulo",
+                "state": "SP",
+                "workplaceType": "remote",
+                "jobUrl": f"https://empresaexemplo.gupy.io/job/{1000 + i}",
+                "careerPageName": "Empresa Exemplo",
+                "description": "Atendimento ERP",
+            }
+            for i in range(12)
+        ]
+        ssr_html = (
+            '<html><script id="__NEXT_DATA__" type="application/json">'
+            + json.dumps({"props": {"pageProps": {"initialJobList": {"data": p1_jobs}}}})
+            + "</script></html>"
+        )
+        perfil = {
+            "candidato": {"cidade": "São Paulo – SP"},
+            "filtros_linkedin": {
+                "localidades": [{"location": "Brasil", "modelos": ["Remoto"]}],
+                "cidades_permitidas_presencial": ["São Paulo"],
+                "estados_permitidos_presencial": ["SP"],
+            },
+            "fontes_externas": {
+                "gupy_portal": {
+                    "habilitado": True,
+                    "estados": ["SP"],
+                    "incluir_remoto": False,
+                    "max_pages": 3,
+                    "termos": [{"termo": "Analista de Sistemas", "frente": "Sistemas"}],
+                }
+            },
+        }
+
+        def fake_fetch_404(url: str, **_kwargs):
+            if url.startswith("https://portal.gupy.io"):
+                return ssr_html
+            raise urllib.error.HTTPError(url, 404, "HTTP 404", {}, None)  # type: ignore[arg-type]
+
+        stats_404: dict = {"connectors": {}}
+        with patch.object(gupy.common, "_fetch_text", side_effect=fake_fetch_404):
+            items = gupy.collect_gupy_portal(perfil, hours=48, stats=stats_404)
+        self.assertEqual(len(items), 12)
+        self.assertEqual(stats_404["connectors"]["gupy_portal"]["status"], "ok")
+        self.assertEqual(stats_404["connectors"]["gupy_portal"]["errors"], [])
+
+        def fake_fetch_500(url: str, **_kwargs):
+            if url.startswith("https://portal.gupy.io"):
+                return ssr_html
+            raise urllib.error.HTTPError(url, 500, "HTTP 500", {}, None)  # type: ignore[arg-type]
+
+        stats_500: dict = {"connectors": {}}
+        with patch.object(gupy.common, "_fetch_text", side_effect=fake_fetch_500):
+            items_500 = gupy.collect_gupy_portal(perfil, hours=48, stats=stats_500)
+        self.assertEqual(len(items_500), 12)
+        self.assertEqual(stats_500["connectors"]["gupy_portal"]["status"], "partial")
+        self.assertEqual(len(stats_500["connectors"]["gupy_portal"]["errors"]), 1)
+
+    def test_serpapi_empty_results_not_treated_as_error(self) -> None:
+        perfil = {
+            "candidato": {"cidade": "São Paulo – SP"},
+            "filtros_linkedin": {"localidades": [{"location": "São Paulo, São Paulo, Brasil", "modelos": ["Presencial"]}]},
+            "fontes_externas": {
+                "serpapi_google_jobs": {
+                    "habilitado": True,
+                    "queries": [{"termo": "Analista ERP", "frente": "Sistemas"}],
+                }
+            },
+        }
+        stats_empty: dict = {"connectors": {}}
+        empty_resp = json.dumps({"error": "Google hasn't returned any results for this query."})
+        with patch.dict("os.environ", {"SERPAPI_API_KEY": "fake_key"}), patch.object(
+            apis.common, "_fetch_text", return_value=empty_resp
+        ):
+            items = apis.collect_serpapi(perfil, hours=36, stats=stats_empty)
+        self.assertEqual(items, [])
+        self.assertEqual(stats_empty["connectors"]["serpapi"]["status"], "ok")
+        self.assertEqual(stats_empty["connectors"]["serpapi"]["raw"], 0)
+        self.assertEqual(stats_empty["connectors"]["serpapi"]["errors"], [])
+
+        stats_err: dict = {"connectors": {}}
+        real_err_resp = json.dumps({"error": "Invalid API key."})
+        with patch.dict("os.environ", {"SERPAPI_API_KEY": "fake_key"}), patch.object(
+            apis.common, "_fetch_text", return_value=real_err_resp
+        ):
+            apis.collect_serpapi(perfil, hours=36, stats=stats_err)
+        self.assertEqual(stats_err["connectors"]["serpapi"]["status"], "error")
+        self.assertEqual(len(stats_err["connectors"]["serpapi"]["errors"]), 1)
+        self.assertIn("Invalid API key.", stats_err["connectors"]["serpapi"]["errors"][0])
 
     def test_jooble_filters_stale_job_age(self) -> None:
         perfil = {
