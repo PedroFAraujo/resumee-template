@@ -546,6 +546,136 @@ class TestLivenessTailorAndReport(unittest.TestCase):
         for marker in ("isOffDomainTitle", "isRelevantTitle", "isOutOfLocationCard", "origem: 'LinkedIn'"):
             self.assertIn(marker, prepare_collector.JS_TEMPLATE)
 
+    def test_cmd_upsert_score_preserves_triage_and_supports_force_rescore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            hist_path = tmp / "historico_vagas.json"
+            db_path = tmp / "vagas.db"
+            csv_path = tmp / "vagas_linkedin.csv"
+            xlsx_path = tmp / "vagas_linkedin.xlsx"
+            today_str = dt.date.today().isoformat()
+
+            perfil_stub = {
+                "filtros_linkedin": {"nivel": "Pleno", "janela_dedup_dias": 30},
+                "frentes": [
+                    {
+                        "nome": "Suprimentos",
+                        "palavras_chave": ["suprimentos", "compras", "contratos"],
+                    }
+                ],
+            }
+            cv_stub = {
+                "skills_padrao": ["ERP Sienge", "Compras"],
+                "tags_personalizacao": {
+                    "suprimentos": {
+                        "subtitulo": "COMPRAS E COTAÇÕES",
+                        "keywords": ["compras", "cotacao"],
+                    }
+                },
+            }
+
+            with patch.object(tracker, "PLANILHAS_DIR", tmp), patch.object(
+                tracker, "HISTORICO_PATH", hist_path
+            ), patch.object(tracker, "DB_PATH", db_path), patch.object(
+                tracker, "CSV_PATH", csv_path
+            ), patch.object(tracker, "XLSX_PATH", xlsx_path), patch.object(
+                tracker.common, "load_perfil", return_value=perfil_stub
+            ), patch.object(
+                tracker, "_load_optional_cv_and_feedback", return_value=(cv_stub, tracker.scoring.FeedbackRules())
+            ):
+                # 1. Vaga com score e [Score ...] pré-calculados pelo triage deve preservar ambos mesmo com resumo curto
+                payload_precomputed = [
+                    {
+                        "job_id": "9001001",
+                        "Data": today_str,
+                        "Frente": "Suprimentos",
+                        "Nome da Empresa": "Construtora Horizonte",
+                        "Cargo": "Analista de Suprimentos e Contratos",
+                        "Localidade / Modelo": "São Paulo, SP (Presencial)",
+                        "Compatibilidade": 95,
+                        "Descrição Resumida": "Resumo curto para planilha.",
+                        "Link da Vaga": "https://www.linkedin.com/jobs/view/9001001/",
+                        "Status": "Não Aplicado (Externo)",
+                        "Observações": "Nota prévia | [Score 95% | Match: ERP, SUPORTE, COMPRAS]",
+                    },
+                    # 2. Vaga sem Compatibilidade explícita mas com [Score XX% ...] nas observações extrai 88 sem duplicar
+                    {
+                        "job_id": "9001002",
+                        "Data": today_str,
+                        "Frente": "Suprimentos",
+                        "Nome da Empresa": "Grupo Atlântico",
+                        "Cargo": "Comprador Pleno",
+                        "Localidade / Modelo": "São Paulo, SP (Presencial)",
+                        "Descrição Resumida": "Resumo curto.",
+                        "Link da Vaga": "https://www.linkedin.com/jobs/view/9001002/",
+                        "Status": "Não Aplicado (Externo)",
+                        "Observações": "[Score 88% | Match: COMPRAS E COTAÇÕES]",
+                    },
+                    # 3. Vaga sem score pré-calculado calcula via scoring.score_job usando Descrição completa quando fornecida
+                    {
+                        "job_id": "9001003",
+                        "Data": today_str,
+                        "Frente": "Suprimentos",
+                        "Nome da Empresa": "Vértice Serviços",
+                        "Cargo": "Analista de Compras Pleno",
+                        "Localidade / Modelo": "São Paulo, SP (Híbrido)",
+                        "Descrição Resumida": "Resumo curto.",
+                        "Descrição": "Atuação com compras, cotações, gestão de contratos, fornecedores e suprimentos em ambiente corporativo utilizando ERP Sienge e planilhas gerenciais.",
+                        "Link da Vaga": "https://www.linkedin.com/jobs/view/9001003/",
+                        "Status": "Não Aplicado (Externo)",
+                        "Observações": "",
+                    },
+                ]
+                with patch("sys.stdout", io.StringIO()):
+                    tracker.cmd_upsert(json.dumps(payload_precomputed), no_export=True, auto_score=True)
+
+                saved = tracker.load_historico(db_path=db_path, legacy_json_path=hist_path)["vagas"]
+                self.assertEqual(saved["9001001"]["Compatibilidade (%)"], 95)
+                self.assertEqual(
+                    saved["9001001"]["Observações"],
+                    "Nota prévia | [Score 95% | Match: ERP, SUPORTE, COMPRAS]",
+                )
+                self.assertEqual(saved["9001001"]["Observações"].count("[Score "), 1)
+
+                self.assertEqual(saved["9001002"]["Compatibilidade (%)"], 88)
+                self.assertEqual(saved["9001002"]["Observações"], "[Score 88% | Match: COMPRAS E COTAÇÕES]")
+
+                score_calc = saved["9001003"]["Compatibilidade (%)"]
+                self.assertIsInstance(score_calc, int)
+                self.assertGreaterEqual(score_calc, 70)
+                self.assertEqual(saved["9001003"]["Observações"].count("[Score "), 1)
+
+                # 4. --force-rescore via CLI recalcula e substitui [Score ...] sem duplicar
+                payload_rescore = [
+                    {
+                        "job_id": "9001001",
+                        "Data": today_str,
+                        "Frente": "Suprimentos",
+                        "Nome da Empresa": "Construtora Horizonte",
+                        "Cargo": "Analista de Suprimentos e Contratos",
+                        "Localidade / Modelo": "São Paulo, SP (Presencial)",
+                        "Compatibilidade": 95,
+                        "Descrição Resumida": "Resumo curto para planilha.",
+                        "Link da Vaga": "https://www.linkedin.com/jobs/view/9001001/",
+                        "Status": "Aplicado",
+                        "Observações": "Nota prévia | [Score 95% | Match: ERP, SUPORTE, COMPRAS]",
+                    }
+                ]
+                rescore_file = tmp / "rescore.json"
+                rescore_file.write_text(json.dumps(payload_rescore, ensure_ascii=False), encoding="utf-8")
+                with patch.object(
+                    sys,
+                    "argv",
+                    ["tracker.py", "upsert", "--json", str(rescore_file), "--no-export", "--score", "--force-rescore"],
+                ), patch("sys.stdout", io.StringIO()):
+                    tracker.main()
+
+                rescored = tracker.load_historico(db_path=db_path, legacy_json_path=hist_path)["vagas"]["9001001"]
+                self.assertNotEqual(rescored["Compatibilidade (%)"], 95)
+                self.assertIn("Nota prévia |", rescored["Observações"])
+                self.assertEqual(rescored["Observações"].count("[Score "), 1)
+                self.assertIn(f"[Score {rescored['Compatibilidade (%)']}%", rescored["Observações"])
+
 
 if __name__ == "__main__":
     unittest.main()

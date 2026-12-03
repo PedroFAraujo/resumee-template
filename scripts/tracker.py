@@ -299,6 +299,40 @@ def infer_origem(tipo_candidatura: str, link_vaga: str = "", observacoes: str = 
     return "Site da Empresa" if link else "Não informado"
 
 
+_SCORE_VALUE_RE = re.compile(r"\[Score\s+(\d+)%[^\]]*\]")
+
+
+def _extract_compatibilidade(item: dict) -> Any:
+    """Extrai o primeiro campo de compatibilidade preenchido aceitando aliases do triage."""
+    for key in ("Compatibilidade (%)", "Compatibilidade", "compatibilidade", "score_heuristico"):
+        val = item.get(key)
+        if val is not None and str(val).strip() != "":
+            return val
+    return ""
+
+
+def _parse_compat_score(raw: Any) -> int | None:
+    """Converte valor de compatibilidade em inteiro [0, 100], ou None se ausente/inválido."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    s = str(raw).replace("%", "").strip()
+    if not s:
+        return None
+    try:
+        val = int(round(float(s)))
+    except ValueError:
+        return None
+    return max(0, min(100, val))
+
+
+def _extract_obs_score(obs: str) -> int | None:
+    """Extrai o score percentual de um bloco explicável '[Score XX% ...]' em Observações."""
+    m = _SCORE_VALUE_RE.search(str(obs or ""))
+    if not m:
+        return None
+    return max(0, min(100, int(m.group(1))))
+
+
 def normalize_row(item: dict) -> tuple[str, dict]:
     link_vaga = (item.get("Link da Vaga") or item.get("link_vaga") or "").strip()
     empresa = (item.get("Nome da Empresa") or item.get("empresa") or "").strip()
@@ -328,7 +362,7 @@ def normalize_row(item: dict) -> tuple[str, dict]:
         "Nome da Empresa": empresa,
         "Cargo": cargo,
         "Localidade / Modelo": (item.get("Localidade / Modelo") or item.get("localidade") or "").strip(),
-        "Compatibilidade (%)": item.get("Compatibilidade (%)") if item.get("Compatibilidade (%)") is not None else item.get("compatibilidade", ""),
+        "Compatibilidade (%)": _extract_compatibilidade(item),
         "Tipo de Candidatura": tipo_cand,
         "Status": status_val,
         "CV Utilizado": (item.get("CV Utilizado") or item.get("cv_utilizado") or "").strip(),
@@ -556,7 +590,35 @@ def _load_optional_cv_and_feedback(perfil: dict | None = None) -> tuple[dict | N
     return cv_cfg, scoring.extract_feedback_rules(fb_data, perfil=perfil)
 
 
-def cmd_upsert(json_input: str, no_export: bool = False, auto_score: bool = False) -> None:
+def _apply_auto_score(
+    row: dict,
+    item: dict,
+    perfil: dict,
+    cv_cfg: dict | None,
+    fb_rules: scoring.FeedbackRules,
+) -> None:
+    """Calcula compatibilidade usando descrição completa disponível e mescla [Score ...] sem duplicar."""
+    score_input = dict(row)
+    raw_full_desc = str(item.get("Descrição") or item.get("descricao") or "").strip()
+    if len(raw_full_desc) > len(str(row.get("Descrição Resumida") or "")):
+        score_input["Descrição Resumida"] = raw_full_desc
+    breakdown = scoring.score_job(
+        score_input,
+        perfil,
+        cv_cfg=cv_cfg,
+        feedback_rules=fb_rules,
+    )
+    row["Compatibilidade (%)"] = breakdown.score
+    if breakdown.obs_fragment:
+        row["Observações"] = scoring.merge_score_observation(str(row.get("Observações") or ""), breakdown.obs_fragment)
+
+
+def cmd_upsert(
+    json_input: str,
+    no_export: bool = False,
+    auto_score: bool = False,
+    force_rescore: bool = False,
+) -> None:
     raw = json_input
     if not json_input.lstrip().startswith(("{", "[")):
         p = Path(json_input)
@@ -599,18 +661,25 @@ def cmd_upsert(json_input: str, no_export: bool = False, auto_score: bool = Fals
         if emp_key and site_emp.startswith(("http://", "https://")):
             company_sites_to_cache[emp_key] = site_emp
 
-        comp_str = str(row.get("Compatibilidade (%)") or "").strip()
-        if auto_score or not comp_str:
-            breakdown = scoring.score_job(
-                row,
-                perfil,
-                cv_cfg=cv_cfg,
-                feedback_rules=fb_rules,
-            )
-            if auto_score or not comp_str:
-                row["Compatibilidade (%)"] = breakdown.score
-            if breakdown.obs_fragment:
-                row["Observações"] = scoring.merge_score_observation(str(row.get("Observações") or ""), breakdown.obs_fragment)
+        parsed_comp = _parse_compat_score(row.get("Compatibilidade (%)"))
+        obs_str = str(row.get("Observações") or "")
+        obs_score = _extract_obs_score(obs_str)
+        existing_row = data["vagas"].get(job_id)
+        has_precomputed = (parsed_comp is not None) or (obs_score is not None)
+
+        if force_rescore:
+            _apply_auto_score(row, item, perfil, cv_cfg, fb_rules)
+        elif has_precomputed:
+            if parsed_comp is None and obs_score is not None:
+                row["Compatibilidade (%)"] = obs_score
+        else:
+            existing_comp = _parse_compat_score(existing_row.get("Compatibilidade (%)")) if existing_row else None
+            if existing_row is not None and existing_comp is not None:
+                row["Compatibilidade (%)"] = existing_comp
+                if not obs_str and existing_row.get("Observações"):
+                    row["Observações"] = existing_row["Observações"]
+            elif auto_score or parsed_comp is None:
+                _apply_auto_score(row, item, perfil, cv_cfg, fb_rules)
 
         if job_id in data["vagas"]:
             updated += 1
@@ -917,7 +986,16 @@ def main() -> None:
     p_up = sub.add_parser("upsert")
     p_up.add_argument("--json", required=True, help="Caminho para arquivo JSON ou string JSON")
     p_up.add_argument("--no-export", action="store_true", help="Não regera XLSX/CSV ao final do upsert")
-    p_up.add_argument("--score", action="store_true", help="Recalcula compatibilidade explicável e observações")
+    p_up.add_argument(
+        "--score",
+        action="store_true",
+        help="Calcula compatibilidade explicável quando ausente (preserva score pré-calculado)",
+    )
+    p_up.add_argument(
+        "--force-rescore",
+        action="store_true",
+        help="Força recálculo e sobrescrita da compatibilidade e do bloco [Score ...]",
+    )
 
     p_cache = sub.add_parser("import-company-cache")
     p_cache.add_argument("--json", required=True, help="Arquivo JSON ou string com mapa {empresa: url}")
@@ -934,7 +1012,12 @@ def main() -> None:
     elif args.cmd == "check-seen":
         cmd_check_seen(args.job_id, args.url)
     elif args.cmd == "upsert":
-        cmd_upsert(args.json, no_export=args.no_export, auto_score=args.score)
+        cmd_upsert(
+            args.json,
+            no_export=args.no_export,
+            auto_score=args.score,
+            force_rescore=args.force_rescore,
+        )
     elif args.cmd == "import-company-cache":
         cmd_import_company_cache(args.json)
     elif args.cmd == "metrics":
